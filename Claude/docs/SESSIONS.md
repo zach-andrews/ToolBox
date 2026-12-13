@@ -9,7 +9,7 @@ One persistent Claude Code Remote Control server per project, used from the Clau
 | `sessions/sessions.conf` | Projects: `slug\|App name\|directory`. Host-specific overrides go in `sessions.local.conf` (git-ignored). |
 | `bin/claude-sessions` | start, resume, stop, restart, trust, status, logs, attach, init, doctor. Linked to `~/.local/bin`. |
 | tmux session `claude-<slug>` | Keeps the server alive across SSH disconnects; its name is the lock against duplicates. |
-| `claude remote-control --spawn same-dir --capacity 2 --permission-mode default` | The server. Up to 2 conversations at once in the project folder, normal permission prompts. |
+| `claude remote-control --spawn same-dir --capacity 2 --permission-mode auto` | The server. Up to 2 conversations at once in the project folder, in auto mode. |
 | `hooks/edit-lock.sh` | Stops two sessions editing the same file at once. |
 | `skills/sessions/` | Tells Claude how to manage sessions and message other sessions, loaded only when relevant. |
 | `projects/<slug>/` | Template for projects with no repo of their own (`assistant`); `claude-sessions init <slug>` creates the folder from it. |
@@ -40,7 +40,7 @@ claude-sessions stop home-lab        # asks you to type the slug
 - **`start`** launches a server, which pre-creates one **new** conversation. Further new conversations are opened from the app.
 - **`resume <slug> [session-id]`** reattaches an **existing** conversation in place of a new server:
   - Without an id it uses `remote-control --continue`: the last conversation recorded in that folder, **only if it is less than about 4 hours old**. Otherwise it fails.
-  - With an id it uses `remote-control --session-id <id>`. That mode can't be combined with `--spawn`/`--capacity`, so the resumed server handles just that conversation, and it ends when that conversation does. `--permission-mode default` is passed too, but whether Remote Control accepts it together with `--session-id` hasn't been tested; if it doesn't, the server exits at once and `logs` shows why.
+  - With an id it uses `remote-control --session-id <id>`. That mode can't be combined with `--spawn`/`--capacity`, so the resumed server handles just that conversation, and it ends when that conversation does. `--permission-mode auto` is passed too, but whether Remote Control accepts it together with `--session-id` hasn't been tested; if it doesn't, the server exits at once and `logs` shows why.
 - Only one server per project runs at a time: `resume` refuses while the project is running, so stop it first.
 
 ### Reconnection limits
@@ -86,7 +86,7 @@ Then with all four sessions running:
 
 ## Permissions
 
-- Remote Control starts project sessions in auto mode unless told otherwise. `claude-sessions` always passes `--permission-mode default`, which isn't configurable on purpose. A server started some other way (like the original AI Development server) keeps whatever mode it was started with.
+- Sessions run in auto mode on purpose: `defaultMode: auto` in user settings, and `claude-sessions` always passes `--permission-mode auto`. To turn auto mode off (not wanted), CLI 2.1.346 honours a top-level `"disableAutoMode": "disable"`; under `permissions` it had no effect when tested.
 - User settings (`~/.claude/settings.json`: deny rules, guard and edit-lock hooks, ask rules) apply to every session. `claude-sessions doctor` checks that they are installed and that no project setting turns on another mode or disables hooks.
 - `ask` rules cover `claude-sessions stop|restart|trust` (bare and by the usual paths), `tmux kill-*`/`respawn-*`/`send(-keys)`/`paste-buffer`/`run(-shell)`, `pkill` and `killall`. They are prefix rules, so other spellings (another path, `tmux -L x send-keys`, `kill <pid>`) aren't covered. Those still prompt in default mode, because they aren't on the allowlist, but may not in auto mode. Whether auto mode honours `ask` rules wasn't tested. The script also needs `--yes` (or typed confirmation in a terminal), and refuses to stop the server it runs inside (checked across all of the server's tmux windows).
 - `setup.sh` replaces arrays: local entries in `permissions.ask` or `hooks.SessionEnd` are overwritten on install and removed on uninstall (a backup is taken), as already happens for `allow`, `deny` and `PreToolUse`.

@@ -28,9 +28,9 @@ CONF="${CLAUDE_SESSIONS_CONF:-$ROOT/sessions/sessions.conf}"
 LOCAL_CONF="${CONF%.conf}.local.conf"
 TEMPLATES="$ROOT/projects"
 
-# Fixed on purpose: Remote Control would otherwise start project sessions in
-# auto mode. "default" keeps the normal permission prompts. Not configurable.
-PERMISSION_MODE=default
+# Auto mode on purpose: sessions work autonomously; the guard, deny and ask
+# rules and the auto-mode classifier still apply. Not configurable.
+PERMISSION_MODE=auto
 SPAWN_MODE=same-dir
 CAPACITY="${CLAUDE_SESSIONS_CAPACITY:-2}"
 
@@ -340,7 +340,7 @@ cmd_doctor() {
     ok "$(jq '.permissions.deny | length' "$settings") deny rules, $(jq '.permissions.ask // [] | length' "$settings") ask rules"
     jq -e '.disableAllHooks == true' "$settings" >/dev/null && warn "disableAllHooks is true"
     mode="$(jq -r '.permissions.defaultMode // "default"' "$settings")"
-    case "$mode" in default | plan) ok "defaultMode: $mode" ;; *) warn "defaultMode is $mode" ;; esac
+    case "$mode" in auto | default | plan) ok "defaultMode: $mode" ;; *) warn "defaultMode is $mode" ;; esac
   else
     warn "cannot read $settings (or jq missing)"
   fi
@@ -355,7 +355,7 @@ cmd_doctor() {
       [ -f "$f" ] || continue
       if command -v jq >/dev/null 2>&1; then
         mode="$(jq -r '.permissions.defaultMode // "default"' "$f" 2>/dev/null || echo invalid)"
-        case "$mode" in default | plan) ;; *) warn "$s: $f sets defaultMode $mode" ;; esac
+        case "$mode" in auto | default | plan) ;; *) warn "$s: $f sets defaultMode $mode" ;; esac
         jq -e '.disableAllHooks == true' "$f" >/dev/null 2>&1 && warn "$s: $f disables hooks"
       fi
     done

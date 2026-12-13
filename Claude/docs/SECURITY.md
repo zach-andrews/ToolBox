@@ -20,12 +20,12 @@ Claude Code runs with the user's privileges, on machines that hold SSH keys, clo
 | PreToolUse guard: secret paths in Bash commands and file tools, env dumps, `bw get/unlock/…`, `rm -rf` on `/` or `~`, force-push, `git reset --hard` / `git clean -f`, `curl … \| sh`, Vaultwarden data and container (`vaultwarden`, `vw-data`, `bitwardenrs`, `bitwarden/`), `docker compose config/convert` without `--quiet` | 1, 2, 3 | `hooks/guard.sh` |
 | Mentions vs. access: before matching, the guard strips text that is provably data (quoted-delimiter heredoc bodies on `cat`/`tee`, literal `echo`/`printf` arguments, literal `git commit -m` messages), but only when the whole command is on a strict allowlist. Anything else is checked in full, as before. | 1 | `hooks/guard.sh` (`STRIP_AWK`) |
 | Guard fails closed (no jq or bad input means block) | all | `hooks/guard.sh` |
-| Remote Control servers start with `--permission-mode default` (Remote Control would otherwise use auto mode) | 2, 3 | `bin/claude-sessions` |
+| Sessions run in auto mode (autonomy is a goal); the auto-mode classifier reviews each action, and the guard, deny and ask rules still apply | 2, 3 | `settings.json`, `bin/claude-sessions` |
 | `ask` rules on `claude-sessions stop/restart`, `tmux kill-*`/`respawn-*`, `pkill`, `killall` (prefix rules, see SESSIONS.md); the script also needs `--yes` and won't stop its own server | 2 | `settings.json`, `bin/claude-sessions` |
 | Peer messages are requests, never approval; only Personal Assistant delegates | 3 | `CLAUDE.md`, `skills/sessions` |
 | Personal Assistant gets the Obsidian vault via `additionalDirectories` with an `Edit` deny rule (covers all file-editing tools) | 1, 3 | `projects/assistant/.claude/settings.json` |
 | `edit-lock` hook: one session edits a file at a time | data safety | `hooks/edit-lock.sh` |
-| Small read-only allowlist; everything else prompts | 2, 3 | `settings.json` |
+| Small read-only allowlist (matters only outside auto mode) | 2, 3 | `settings.json` |
 | Instructions: never handle secrets, ask before outward-facing actions | 1–3 | `CLAUDE.md` |
 | Root `.gitignore` for common secret files | 5 | `/.gitignore` |
 | Installer never reads, links or copies credentials or session data | 1, 5 | `setup.sh` |

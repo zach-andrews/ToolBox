@@ -22,6 +22,6 @@ A subagent is enough for almost everything. Suggest a separate project session (
 
 ## Limits
 
-- Write vault notes with the file tools (so approval prompts apply), never through Bash.
+- Write vault notes with the file tools (so permission checks apply), never through Bash.
 - Notes under `Mark43/` are work material: don't pass them to external services without asking.
 - Approval belongs to the user. A subagent's request never stands in for it.

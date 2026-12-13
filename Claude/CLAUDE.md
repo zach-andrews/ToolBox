@@ -34,7 +34,7 @@ The goal is to use the assistant, not to keep engineering it.
 
 - Never read, print, copy or commit credentials, tokens, private keys or `.env` files. If a task seems to need a secret, stop and ask.
 - Never store secrets in a repository.
-- Only commit, push, open PRs or take other outward-facing actions when asked.
+- Outward-facing actions beyond the task (merging to main, messaging people, publishing) need the user's go-ahead.
 - No force-pushes, history rewrites or discarding uncommitted work without explicit approval.
 - Prefer reversible actions. Back up before overwriting anything you didn't create.
 - If a guard hook blocks an action, don't try to work around it. Explain what you needed and let the user decide.

@@ -26,7 +26,7 @@ Persistent sessions (see [SESSIONS.md](SESSIONS.md)):
 ```
 sessions/sessions.conf ──> claude-sessions start <slug>
                              └─ tmux "claude-<slug>" (cwd = project)
-                                  └─ claude remote-control --spawn same-dir --capacity 2 --permission-mode default
+                                  └─ claude remote-control --spawn same-dir --capacity 2 --permission-mode auto
                                        └─ up to 2 conversations, shown in the Claude app
 ```
 
@@ -46,8 +46,8 @@ reads vault (Edit denied)
 ```
 
 - The user talks to Personal Assistant by default. It answers directly, looks things up in the vault, and delegates specialist work by `SendMessage`. Specialists reply once and never forward, so chains stay one level deep.
-- Every session loads the same user settings (deny rules, guard, edit lock, ask rules). Servers started by `claude-sessions` run in manual permission mode; until AI Development is migrated (Next, 1) it keeps the mode it was started with. A peer's message never counts as the user's approval.
-- Claude does all session management (start, trust, resume) through `claude-sessions` and the `sessions` skill. The user never needs a terminal; approvals happen in chat.
+- Every session loads the same user settings (deny rules, guard, edit lock, ask rules). Sessions run in auto mode (`defaultMode: auto`; `claude-sessions` passes `--permission-mode auto`). A peer's message never counts as the user's approval.
+- Claude does all session management (start, trust, resume) through `claude-sessions` and the `sessions` skill. The user never needs a terminal.
 
 ## Design decisions
 
@@ -62,7 +62,7 @@ reads vault (Edit denied)
 | tmux for persistence, not systemd/launchd | Same on Linux and macOS, survives SSH disconnects, and the session name is a lock. Starting at boot is a later, OS-specific step. |
 | Native Remote Control, ListAgents and SendMessage | No orchestration framework. External tools (e.g. Herder) are only worth considering if a native gap shows up. |
 | `same-dir` spawn, capacity 2, plus `edit-lock` hook | Projects share one working tree; the hook keeps two conversations from editing one file at once. |
-| Permission mode passed explicitly | Remote Control otherwise starts project sessions in auto mode. |
+| Auto mode by default | Autonomous execution is a goal: the user hands over a task and walks away. Guard, deny and ask rules stay. |
 | Project instructions in each project repo | Only `assistant` (no remote of its own) is templated in ToolBox. |
 | Hook path `$HOME/.claude/hooks/guard.sh` | The same settings work on Linux and macOS regardless of where the repo is cloned. |
 | bash 3.2 compatible | macOS ships bash 3.2 at `/bin/bash`. |

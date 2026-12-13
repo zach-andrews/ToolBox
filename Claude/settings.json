@@ -57,7 +57,8 @@
       "Bash(tmux respawn-window:*)",
       "Bash(pkill:*)",
       "Bash(killall:*)"
-    ]
+    ],
+    "defaultMode": "auto"
   },
   "hooks": {
     "PreToolUse": [
