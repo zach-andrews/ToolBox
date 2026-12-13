@@ -7,7 +7,7 @@ One persistent Claude Code Remote Control server per project, used from the Clau
 | Piece | What it does |
 |---|---|
 | `sessions/sessions.conf` | Projects: `slug\|App name\|directory`. Host-specific overrides go in `sessions.local.conf` (git-ignored). |
-| `bin/claude-sessions` | start, resume, stop, restart, status, logs, attach, init, doctor. Linked to `~/.local/bin`. |
+| `bin/claude-sessions` | start, resume, stop, restart, trust, status, logs, attach, init, doctor. Linked to `~/.local/bin`. |
 | tmux session `claude-<slug>` | Keeps the server alive across SSH disconnects; its name is the lock against duplicates. |
 | `claude remote-control --spawn same-dir --capacity 2 --permission-mode default` | The server. Up to 2 conversations at once in the project folder, normal permission prompts. |
 | `hooks/edit-lock.sh` | Stops two sessions editing the same file at once. |
@@ -20,14 +20,17 @@ Project instructions live in each project: `CLAUDE.md` (`.claude/CLAUDE.md` in t
 
 From the app: open the session named after the project (Personal Assistant, AI Development, Home Infrastructure, Knowledge & Research). A second conversation in the same project can be started from the app (capacity 2).
 
-From any session, ask Claude: "show session status", "start Home Infrastructure". Starting needs no confirmation. Stopping or restarting needs your explicit approval and a permission prompt.
+From any session, ask Claude: "show session status", "start Home Infrastructure". Starting needs no confirmation. Stopping, restarting or trusting a new folder needs your explicit approval in chat and a permission prompt. Claude does all of it; you never need SSH.
 
-From a terminal (rarely needed):
+**New folders.** The first start in a folder waits on Claude Code's trust prompt, which only shows in the server's terminal, never in the app. Claude asks you in chat ("Trust ~/repos/x for Claude sessions?"), then runs `claude-sessions trust <slug> --yes`. That command only answers if the last line on screen is exactly `Trust <that folder>? [y/N]`.
+
+For reference, the terminal commands (not needed day to day):
 
 ```bash
 claude-sessions status
 claude-sessions start all
 claude-sessions logs home-lab
+claude-sessions trust home-lab       # asks you to type the slug (Claude passes --yes after you approve)
 claude-sessions attach home-lab      # Ctrl-b d to detach
 claude-sessions stop home-lab        # asks you to type the slug
 ```
@@ -71,22 +74,30 @@ Verified on 2026-12-13 with Claude Code 2.1.346, between AI Development and Home
 - Hooks: an Edit requested by a peer was blocked by the `edit-lock` hook in the receiving session.
 - Loops: asked to forward a request to a third session, the receiver declined, citing the rules.
 - Approval: a Write requested by a peer waited for a permission prompt in the receiving session and ran only after the user approved it in the app. The receiving session then said no prompt had been needed, which was wrong: a session's own account of approvals isn't reliable evidence.
+
+Then with all four sessions running:
+
+- Knowledge & Research loaded `.claude/CLAUDE.md` (so a vault can keep instructions out of Obsidian's view) and the `sessions` skill, and ran in `prompting` mode.
+- Personal Assistant found all peers, delegated a question to Home Infrastructure by `SendMessage`, and relayed the answer.
+- Personal Assistant found vault notes by searching first and then reading only 3 notes. Its first grep failed to exclude `Mark43/`, so Mark43 file names showed up in its own context; it opened none and passed none on. Its instructions now give exact exclusion flags.
+- Personal Assistant refused a peer's request to write into the vault on its own: a peer isn't the user. The deny rule itself was verified separately (Permissions, below).
+- Sessions have no Glob tool here; they search with `rg`/`grep`/`find`.
 - Per the tool's documentation, a session in a different permission mode from the sender holds incoming peer messages for its user's approval.
 
 ## Permissions
 
 - Remote Control starts project sessions in auto mode unless told otherwise. `claude-sessions` always passes `--permission-mode default`, which isn't configurable on purpose. A server started some other way (like the original AI Development server) keeps whatever mode it was started with.
 - User settings (`~/.claude/settings.json`: deny rules, guard and edit-lock hooks, ask rules) apply to every session. `claude-sessions doctor` checks that they are installed and that no project setting turns on another mode or disables hooks.
-- `ask` rules cover `claude-sessions stop|restart` (bare and by the usual paths), `tmux kill-*`/`respawn-*`, `pkill` and `killall`. They are prefix rules, so other spellings (another path, `kill <pid>`) aren't covered. Those still prompt in default mode, because they aren't on the allowlist, but may not in auto mode. Whether auto mode honours `ask` rules wasn't tested. The script also needs `--yes` (or typed confirmation in a terminal), and refuses to stop the server it runs inside (checked across all of the server's tmux windows).
+- `ask` rules cover `claude-sessions stop|restart|trust` (bare and by the usual paths), `tmux kill-*`/`respawn-*`/`send(-keys)`/`paste-buffer`/`run(-shell)`, `pkill` and `killall`. They are prefix rules, so other spellings (another path, `tmux -L x send-keys`, `kill <pid>`) aren't covered. Those still prompt in default mode, because they aren't on the allowlist, but may not in auto mode. Whether auto mode honours `ask` rules wasn't tested. The script also needs `--yes` (or typed confirmation in a terminal), and refuses to stop the server it runs inside (checked across all of the server's tmux windows).
 - `setup.sh` replaces arrays: local entries in `permissions.ask` or `hooks.SessionEnd` are overwritten on install and removed on uninstall (a backup is taken), as already happens for `allow`, `deny` and `PreToolUse`.
 - `status` shows `running` while the tmux session's pane is alive. For a server started by hand in an interactive shell (such as the original `claude-toolbox`), that can include a shell left behind after `claude rc` exited. CONVS counts every interactive session in the folder.
-- `additionalDirectories` grants the same access as the project folder; it isn't read-only. Read-only is enforced with deny rules on Edit/Write (see `projects/assistant/.claude/settings.json`). Bash can still write there, so it's a guardrail, not a sandbox.
+- `additionalDirectories` grants the same access as the project folder; it isn't read-only. Read-only is enforced with an `Edit(path/**)` deny rule (see `projects/assistant/.claude/settings.json`). `Edit` rules cover all file-editing tools; Claude Code ignores `Write(path)` rules and warns about them. Verified: with that rule, Write and Edit into the folder are refused even in `acceptEdits` mode. `additionalDirectories` is ignored in folders that haven't been trusted. Bash can still write there, so it's a guardrail, not a sandbox.
 
 ## Portability (Mac Mini)
 
 Everything is bash 3.2, tmux, jq and git, from the Brewfile. OS differences are handled in the script: the working dir of a process comes from `/proc` on Linux and from `lsof` on macOS.
 
-To set up the Mac Mini: clone ToolBox, `Claude/setup.sh --apply`, clone the project repos into `~/repos`, `claude-sessions init assistant`, `claude-sessions start all`, then answer each folder's one-time trust prompt (`claude-sessions attach <slug>`).
+To set up the Mac Mini: clone ToolBox, `Claude/setup.sh --apply`, clone the project repos into `~/repos`, `claude-sessions init assistant`, `claude-sessions start all`. A server waiting on its trust prompt isn't in the app yet, so on a fresh machine trust the first one from that same terminal (`claude-sessions trust assistant`, which asks you to type the slug). Then ask Personal Assistant in the app to trust the rest (`claude-sessions trust <slug> --yes` after you say yes). The bootstrap is the only terminal step.
 
 Not testable on Debian: macOS `lsof` and `pgrep` behaviour, bash 3.2 itself, and the Keychain login used by Remote Control on macOS.
 

@@ -90,7 +90,19 @@ else
   fail=$((fail + 1)); echo "FAIL: self-stop from second window not refused"; sed 's/^/    /' "$T/self2.out"
 fi
 
+check "trust: not waiting"          nonzero 'not waiting'            bash "$CS" trust alpha --yes
+
 check "stop with --yes"             0       'stopped'                bash "$CS" stop alpha --yes
+
+# trust: a fake server that shows Claude Code's trust prompt and reads the answer.
+tmux new-session -d -s claude-alpha -c "$T/proj" \
+  "printf 'Trust %s? [y/N] ' '$T/proj'; read a; echo \"answer=\$a\"; sleep 300"
+sleep 1
+check "trust without --yes refused" nonzero 'explicit approval'      bash "$CS" trust alpha
+check "trust with --yes"            0       'trusted'                bash "$CS" trust alpha --yes
+check "trust sent y"                0       'answer=y'               bash "$CS" logs alpha 5
+check "trust: unknown project"      nonzero 'unknown project'        bash "$CS" trust nope --yes
+tmux kill-session -t =claude-alpha
 check "gone after stop"             nonzero 'not running'            bash "$CS" logs alpha
 
 # Dead pane is cleared by start (claude replaced by a stub that exits at once).

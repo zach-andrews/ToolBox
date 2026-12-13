@@ -8,6 +8,8 @@
 #   claude-sessions stop <slug> --yes       stop a server; conversations are kept
 #   claude-sessions restart <slug> --yes    stop, then start
 #   claude-sessions logs <slug> [lines]     recent terminal output of a server
+#   claude-sessions trust <slug> --yes      answer a waiting folder-trust prompt with yes
+#                                           (only after the user approved trusting it)
 #   claude-sessions attach <slug>           open a server's terminal (detach: Ctrl-b d)
 #   claude-sessions init <slug>             create a project folder from its ToolBox template
 #   claude-sessions doctor                  check tools, security settings and folder trust
@@ -32,7 +34,7 @@ PERMISSION_MODE=default
 SPAWN_MODE=same-dir
 CAPACITY="${CLAUDE_SESSIONS_CAPACITY:-2}"
 
-usage() { sed -n '2,18p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//'; }
 say() { printf '%s\n' "$*"; }
 die() { printf 'claude-sessions: %s\n' "$*" >&2; exit 1; }
 
@@ -155,9 +157,9 @@ launch() { # launch <slug> <claude args...>
     tmux capture-pane -p -t "=$t:" | sed '/^$/d' | tail -n 15
     return 1
   fi
-  if tmux capture-pane -p -t "=$t:" | grep -qi 'trust'; then
-    say "$slug: waiting for the folder-trust prompt. Answer it once from a terminal:"
-    say "        claude-sessions attach $slug"
+  if trust_waiting "$t"; then
+    say "$slug: waiting for the one-time folder-trust prompt for $DIR."
+    say "        Once the user approves trusting it: claude-sessions trust $slug --yes"
     return 0
   fi
   say "$slug: started \"$NAME\" in $DIR (tmux $t). Open it in the Claude app."
@@ -236,6 +238,31 @@ cmd_logs() {
   has_tmux "$t" || die "$1 is not running"
   case "${2:-40}" in *[!0-9]*) die "lines must be a number" ;; esac
   tmux capture-pane -p -t "=$t:" -S "-${2:-40}" | sed '/^$/d' | tail -n "${2:-40}"
+}
+
+# True if the server in tmux session $1 shows Claude Code's trust prompt for $DIR.
+trust_waiting() {
+  local real last
+  real="$(cd "$DIR" 2>/dev/null && pwd -P)" || return 1
+  # Waiting = the last non-blank line is exactly the prompt, nothing typed yet.
+  last="$(tmux capture-pane -p -t "=$1:" 2>/dev/null | sed -e 's/[[:space:]]*$//' -e '/^$/d' | tail -n 1)"
+  [ "$last" = "Trust $DIR? [y/N]" ] || [ "$last" = "Trust $real? [y/N]" ]
+}
+
+cmd_trust() {
+  local slug="$1" yes="${2:-}" t
+  lookup "$slug"
+  t="$(tmux_name "$slug")"
+  has_tmux "$t" || die "$slug is not running (start it first)"
+  trust_waiting "$t" || die "$slug is not waiting for a trust prompt for $DIR"
+  confirm "$slug" Trust "$yes"
+  # Re-check right before typing: the screen may have changed while confirming.
+  trust_waiting "$t" || die "$slug: the trust prompt is gone; nothing sent"
+  tmux send-keys -t "=$t:" y Enter
+  sleep 5
+  if trust_waiting "$t"; then die "$slug: the prompt is still waiting; see: claude-sessions logs $slug"; fi
+  if pane_dead "$t"; then die "$slug: the server exited after trusting; see: claude-sessions logs $slug"; fi
+  say "$slug: trusted $DIR; \"$NAME\" should now appear in the Claude app."
 }
 
 cmd_attach() {
@@ -336,7 +363,7 @@ cmd_doctor() {
       if jq -e --arg p "$(cd "$DIR" && pwd -P)" '.projects[$p].hasTrustDialogAccepted == true' "$HOME/.claude.json" >/dev/null 2>&1; then
         ok "$s: folder trusted"
       else
-        warn "$s: folder not trusted yet; the first start waits for the trust prompt (claude-sessions attach $s)"
+        warn "$s: folder not trusted yet; the first start waits for the trust prompt (claude-sessions trust $s --yes, after the user approves)"
       fi
     fi
   done
@@ -362,6 +389,7 @@ case "$cmd" in
     cmd_start "$1"
     ;;
   logs) [ $# -ge 1 ] || die "usage: logs <slug> [lines]"; cmd_logs "$1" "${2:-40}" ;;
+  trust) [ $# -ge 1 ] || die "usage: trust <slug> --yes"; cmd_trust "$1" "${2:-}" ;;
   attach) [ $# -eq 1 ] || die "usage: attach <slug>"; cmd_attach "$1" ;;
   init) [ $# -eq 1 ] || die "usage: init <slug>"; cmd_init "$1" ;;
   doctor) cmd_doctor ;;
