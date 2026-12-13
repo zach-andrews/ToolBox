@@ -15,7 +15,7 @@ Claude app
   └─ Personal Assistant   (one permanent Remote Control session, ~/repos/assistant, manual approval)
        ├─ infrastructure   subagent, on demand  → ~/repos/home-lab
        ├─ development      subagent, on demand  → ~/repos/ToolBox
-       └─ research         subagent, on demand  → ~/repos/Obsidian (read-only) + web
+       └─ research         subagent, on demand  → web research, larger note work
 Knowledge: Obsidian vault (Synology Git), ToolBox, home-lab, other project repos
 Hardware:  ai-dev VM now, Mac Mini later; Proxmox, Synology, Docker VM, Home Assistant (planned)
 ```
@@ -47,7 +47,7 @@ Hardware:  ai-dev VM now, Mac Mini later; Proxmox, Synology, Docker VM, Home Ass
 | One permanent Personal Assistant, specialists as subagents | Four permanent sessions cluttered the app and cost context; subagents are native, isolated and start only when needed |
 | Separate sessions only for a demonstrated need | Most tasks fit a subagent; extra sessions need managing |
 | Manual approval everywhere, no auto or bypass mode | The user approves actions; access is not authorization |
-| Vault read-only for Personal Assistant | Protects the knowledge base; how notes get written is still open (see Next) |
+| Obsidian is Claude's memory; AI notes go in `llm/` | The user shouldn't maintain notes for Claude. "Remember this" authorizes a write; the user's own notes, deletes and restructuring need asking; no vault commits without approval. Enforced by instructions plus manual approval prompts, not a custom permission scheme |
 | Guard hook plus deny rules, enforced in code | Prompts alone don't protect credentials. False-positive handling is finished; don't harden it further without a real case |
 | Herder not used | Native Remote Control and subagents cover what's needed |
 | Startup at boot deferred to the Mac Mini | Not worth building on a temporary VM |
@@ -60,7 +60,7 @@ Server memory upgrade; Docker VM 24 GB; ai-dev VM with Claude Code; GitHub auth;
 ## Next (objectives, in rough order)
 
 1. Make Personal Assistant the primary interface; retire the extra permanent sessions.
-2. Decide how notes get written: a vault-writing path with the user's approval.
+2. Use the `llm/` knowledge base in practice; adjust the conventions once real notes exist.
 3. Move personal context from ChatGPT into Obsidian.
 4. Controlled access to machines and services (scoped, with approval).
 5. Vaultwarden where appropriate, without exposing credentials.
