@@ -1,6 +1,6 @@
 # ToolBox (AI Development session)
 
-Personal setup and configuration: `Setup/` (macOS bootstrap, Brewfile, VS Code, p10k) and `Claude/` (Claude Code config, hooks, skills, agents, session management). Global rules are in `Claude/CLAUDE.md`; read `Claude/README.md` and `Claude/docs/` before changing the Claude setup.
+Personal setup and configuration, and the personal AI system (start with `Claude/docs/PROJECT.md`): `Setup/` (macOS bootstrap, Brewfile, VS Code, p10k) and `Claude/` (Claude Code config, hooks, skills, agents, session management). Global rules are in `Claude/CLAUDE.md`; read `Claude/README.md` and `Claude/docs/` before changing the Claude setup.
 
 ## Conventions
 

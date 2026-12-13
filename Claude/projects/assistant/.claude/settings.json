@@ -1,6 +1,6 @@
 {
   "permissions": {
-    "additionalDirectories": ["~/repos/Obsidian"],
+    "additionalDirectories": ["~/repos/Obsidian", "~/repos/home-lab", "~/repos/ToolBox"],
     "deny": [
       "Edit(~/repos/Obsidian/**)"
     ]
