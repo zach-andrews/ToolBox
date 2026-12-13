@@ -55,11 +55,11 @@ Hardware:  ai-dev VM now, Mac Mini later; Proxmox, Synology, Docker VM, Home Ass
 
 ## Done
 
-Server memory upgrade; Docker VM 24 GB; ai-dev VM with Claude Code; GitHub auth; Obsidian moved to Synology Git with snapshots; Claude config in ToolBox (global instructions, settings, setup script, guard and edit-lock hooks, deny rules, `reviewer` agent, `handoff` and `sessions` skills); Remote Control from the app; per-project CLAUDE.md files; `claude-sessions` for persistent sessions (tested with four sessions and cross-session messages, now mostly unused); Personal Assistant subagents.
+Server memory upgrade; Docker VM 24 GB; ai-dev VM with Claude Code; GitHub auth; Obsidian moved to Synology Git with snapshots; Claude config in ToolBox (global instructions, settings, setup script, guard and edit-lock hooks, deny rules, `reviewer` agent, `handoff` and `sessions` skills); Remote Control from the app; per-project CLAUDE.md files; `claude-sessions` for persistent sessions (tested with four sessions and cross-session messages, now mostly unused); Personal Assistant subagents and `llm/` knowledge base (verified in the app); Home Infrastructure and Knowledge & Research sessions stopped.
 
 ## Next (objectives, in rough order)
 
-1. Make Personal Assistant the primary interface; retire the extra permanent sessions.
+1. Retire the AI Development session (Personal Assistant verified in the app 2026-12-13: subagent approval prompts and `llm/` notes work).
 2. Use the `llm/` knowledge base in practice; adjust the conventions once real notes exist.
 3. Move personal context from ChatGPT into Obsidian.
 4. Controlled access to machines and services (scoped, with approval).
