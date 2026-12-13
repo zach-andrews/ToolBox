@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Manage persistent Claude Code Remote Control sessions, one per project.
+#
+#   claude-sessions status                  show every configured project
+#   claude-sessions start <slug|all>        start a Remote Control server (new conversation)
+#   claude-sessions resume <slug> [id]      reattach to an earlier conversation
+#                                           (no id: the last one in that folder, < ~4h old)
+#   claude-sessions stop <slug> --yes       stop a server; conversations are kept
+#   claude-sessions restart <slug> --yes    stop, then start
+#   claude-sessions logs <slug> [lines]     recent terminal output of a server
+#   claude-sessions trust <slug> --yes      answer a waiting folder-trust prompt with yes
+#                                           (only after the user approved trusting it)
+#   claude-sessions attach <slug>           open a server's terminal (detach: Ctrl-b d)
+#   claude-sessions init <slug>             create a project folder from its ToolBox template
+#   claude-sessions doctor                  check tools, security settings and folder trust
+#
+# Each server runs in tmux session "claude-<slug>", so it survives SSH
+# disconnects, and the tmux name doubles as a lock against duplicates.
+# Projects are listed in ../sessions/sessions.conf (+ sessions.local.conf).
+# Linux and macOS, bash 3.2+. Requires tmux and claude; doctor also uses jq.
+
+set -euo pipefail
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+[ -L "${BASH_SOURCE[0]}" ] && SELF="$(readlink "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd -P)" # ToolBox/Claude
+CONF="${CLAUDE_SESSIONS_CONF:-$ROOT/sessions/sessions.conf}"
+LOCAL_CONF="${CONF%.conf}.local.conf"
+TEMPLATES="$ROOT/projects"
+
+# Fixed on purpose: Remote Control would otherwise start project sessions in
+# auto mode. "default" keeps the normal permission prompts. Not configurable.
+PERMISSION_MODE=default
+SPAWN_MODE=same-dir
+CAPACITY="${CLAUDE_SESSIONS_CAPACITY:-2}"
+
+usage() { sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//'; }
+say() { printf '%s\n' "$*"; }
+die() { printf 'claude-sessions: %s\n' "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------- config
+
+# Print "slug|name|dir" lines; local conf entries replace same-slug entries.
+config_lines() {
+  local f line slug seen=" "
+  for f in "$LOCAL_CONF" "$CONF"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '' | '#'*) continue ;; esac
+      slug="${line%%|*}"
+      case "$seen" in *" $slug "*) continue ;; esac
+      seen="$seen$slug "
+      printf '%s\n' "$line"
+    done <"$f"
+  done
+}
+
+# lookup <slug>: sets NAME and DIR, or dies.
+lookup() {
+  local want="$1" line slug rest
+  case "$want" in '' | *[!A-Za-z0-9_-]*) die "invalid slug: '$want'" ;; esac
+  # No early-exit pipe here: with pipefail a SIGPIPE would abort silently.
+  local all l
+  all="$(config_lines)"
+  line=""
+  while IFS= read -r l; do
+    [ "${l%%|*}" = "$want" ] && { line="$l"; break; }
+  done <<EOF_CONF
+$all
+EOF_CONF
+  [ -n "$line" ] || die "unknown project '$want' (see: claude-sessions status)"
+  rest="${line#*|}"
+  NAME="${rest%%|*}"
+  DIR="${rest#*|}"
+  case "$DIR" in "~") DIR="$HOME" ;; "~/"*) DIR="$HOME/${DIR#\~/}" ;; esac
+  [ -n "$NAME" ] && [ -n "$DIR" ] && [ "$NAME" != "$rest" ] || die "bad config line for '$want': $line"
+}
+
+slugs() { config_lines | cut -d'|' -f1; }
+tmux_name() { printf 'claude-%s' "$1"; }
+
+# ---------------------------------------------------------------- processes
+
+has_tmux() { tmux has-session -t "=$1" 2>/dev/null; }
+# Pane/window targets need the "=session:" form; "=session" is exact-match.
+pane_pids() { tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null || true; } # every window
+pane_dead() { [ "$(tmux list-panes -t "=$1:" -F '#{pane_dead}' 2>/dev/null | head -n1)" = 1 ]; }
+
+proc_cwd() { # proc_cwd <pid>
+  if [ -d "/proc/$1" ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null || true
+  else # macOS
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n1
+  fi
+}
+
+# PIDs of Remote Control processes (any origin) whose working dir is $1.
+rc_pids_in() {
+  local dir pid cwd
+  dir="$(cd "$1" 2>/dev/null && pwd -P)" || return 0
+  for pid in $(pgrep -f '(^|/)claude (rc|remote-control)( |$)|(^|/)claude .*--remote-control' 2>/dev/null || true); do
+    cwd="$(proc_cwd "$pid")"
+    [ "$cwd" = "$dir" ] && printf '%s\n' "$pid"
+  done
+  return 0
+}
+
+# True if process $1 is this script or one of its ancestors, i.e. stopping
+# it would cut off the session that is running this command.
+is_ancestor() {
+  local target="$1" pid=$$ guard=0
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] && [ $guard -lt 64 ]; do
+    [ "$pid" = "$target" ] && return 0
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    guard=$((guard + 1))
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- commands
+
+check_free() { # refuse if the project already has a server
+  local t pids
+  t="$(tmux_name "$1")"
+  if has_tmux "$t"; then
+    if pane_dead "$t"; then
+      say "$1: previous server exited; clearing its tmux session"
+      tmux kill-session -t "=$t"
+    else
+      die "$1 is already running (tmux session $t). Use: claude-sessions status"
+    fi
+  fi
+  pids="$(rc_pids_in "$DIR" | tr '\n' ' ')"
+  [ -z "$pids" ] || die "$1: a Remote Control process not managed here already runs in $DIR (pid $pids). Stop it first or leave it."
+}
+
+launch() { # launch <slug> <claude args...>
+  # Every step checks its own result: callers may run this where set -e is
+  # off (e.g. `( ... ) || rc=1`), and a failed new-session must never fall
+  # through to respawn-pane -k, which would replace a running server.
+  local slug="$1" t cmd bin
+  shift
+  t="$(tmux_name "$slug")"
+  bin="$(command -v claude 2>/dev/null)" || { say "$slug: claude not found on PATH" >&2; return 1; }
+  cmd="$(printf '%q ' "$bin" "$@")"
+  # Create the session idle, keep the pane after exit (so `logs` can show why
+  # it ended), then run the command. Avoids racing a process that exits fast.
+  tmux new-session -d -s "$t" -c "$DIR" "sleep 30" ||
+    { say "$slug: could not create tmux session $t (already exists?); nothing started" >&2; return 1; }
+  tmux set-option -w -t "=$t:" remain-on-exit on >/dev/null ||
+    { tmux kill-session -t "=$t"; say "$slug: tmux setup failed" >&2; return 1; }
+  tmux respawn-pane -k -t "=$t:" -c "$DIR" "$cmd" ||
+    { tmux kill-session -t "=$t"; say "$slug: could not start Remote Control" >&2; return 1; }
+  sleep 3
+  if pane_dead "$t"; then
+    say "$slug: Remote Control exited straight away. Last output:"
+    tmux capture-pane -p -t "=$t:" | sed '/^$/d' | tail -n 15
+    return 1
+  fi
+  if trust_waiting "$t"; then
+    say "$slug: waiting for the one-time folder-trust prompt for $DIR."
+    say "        Once the user approves trusting it: claude-sessions trust $slug --yes"
+    return 0
+  fi
+  say "$slug: started \"$NAME\" in $DIR (tmux $t). Open it in the Claude app."
+}
+
+cmd_start() {
+  local slug="$1" s rc=0
+  if [ "$slug" = all ]; then
+    for s in $(slugs); do
+      lookup "$s"
+      if has_tmux "$(tmux_name "$s")" && ! pane_dead "$(tmux_name "$s")"; then
+        say "$s: already running"
+        continue
+      fi
+      [ -d "$DIR" ] || { say "$s: skipped, $DIR does not exist (claude-sessions init $s)"; rc=1; continue; }
+      ( check_free "$s" && launch "$s" remote-control --name "$NAME" --spawn "$SPAWN_MODE" \
+          --capacity "$CAPACITY" --permission-mode "$PERMISSION_MODE" ) || rc=1
+    done
+    return $rc
+  fi
+  lookup "$slug"
+  [ -d "$DIR" ] || die "$DIR does not exist (claude-sessions init $slug)"
+  check_free "$slug"
+  launch "$slug" remote-control --name "$NAME" --spawn "$SPAWN_MODE" \
+    --capacity "$CAPACITY" --permission-mode "$PERMISSION_MODE"
+}
+
+cmd_resume() {
+  local slug="$1" id="${2:-}"
+  lookup "$slug"
+  [ -d "$DIR" ] || die "$DIR does not exist"
+  check_free "$slug"
+  if [ -n "$id" ]; then
+    case "$id" in *[!A-Za-z0-9_-]*) die "invalid session id: $id" ;; esac
+    # Untested whether Remote Control accepts --permission-mode with
+    # --session-id; if it refuses, launch reports the error from `logs`.
+    launch "$slug" remote-control --session-id "$id" --permission-mode "$PERMISSION_MODE"
+  else
+    launch "$slug" remote-control --continue --permission-mode "$PERMISSION_MODE"
+  fi
+}
+
+confirm() { # confirm <slug> <verb> <yes-flag>
+  [ "$3" = --yes ] && return 0
+  if [ -t 0 ]; then
+    printf '%s server "%s"? Type the slug to confirm: ' "$2" "$1" >&2
+    local answer
+    read -r answer
+    [ "$answer" = "$1" ] && return 0
+    die "not confirmed"
+  fi
+  die "$2 needs explicit approval: re-run with --yes (Claude must ask you first; see the sessions skill)"
+}
+
+cmd_stop() {
+  local slug="$1" yes="${2:-}" t pid pids
+  lookup "$slug"
+  t="$(tmux_name "$slug")"
+  has_tmux "$t" || die "$slug is not running"
+  pids="$(pane_pids "$t")"
+  [ -n "$pids" ] || die "could not list the panes of $t; not stopping it"
+  for pid in $pids; do
+    if is_ancestor "$pid"; then
+      die "refusing: $slug is the session running this command; stopping it would disconnect you. Stop it from another session or a terminal."
+    fi
+  done
+  confirm "$slug" Stop "$yes"
+  tmux kill-session -t "=$t"
+  say "$slug: stopped. Its conversations are kept; to reattach: claude-sessions resume $slug [session-id]"
+}
+
+cmd_logs() {
+  local t
+  lookup "$1"
+  t="$(tmux_name "$1")"
+  has_tmux "$t" || die "$1 is not running"
+  case "${2:-40}" in *[!0-9]*) die "lines must be a number" ;; esac
+  tmux capture-pane -p -t "=$t:" -S "-${2:-40}" | sed '/^$/d' | tail -n "${2:-40}"
+}
+
+# True if the server in tmux session $1 shows Claude Code's trust prompt for $DIR.
+trust_waiting() {
+  local real last
+  real="$(cd "$DIR" 2>/dev/null && pwd -P)" || return 1
+  # Waiting = the last non-blank line is exactly the prompt, nothing typed yet.
+  last="$(tmux capture-pane -p -t "=$1:" 2>/dev/null | sed -e 's/[[:space:]]*$//' -e '/^$/d' | tail -n 1)"
+  [ "$last" = "Trust $DIR? [y/N]" ] || [ "$last" = "Trust $real? [y/N]" ]
+}
+
+cmd_trust() {
+  local slug="$1" yes="${2:-}" t
+  lookup "$slug"
+  t="$(tmux_name "$slug")"
+  has_tmux "$t" || die "$slug is not running (start it first)"
+  trust_waiting "$t" || die "$slug is not waiting for a trust prompt for $DIR"
+  confirm "$slug" Trust "$yes"
+  # Re-check right before typing: the screen may have changed while confirming.
+  trust_waiting "$t" || die "$slug: the trust prompt is gone; nothing sent"
+  tmux send-keys -t "=$t:" y Enter
+  sleep 5
+  if trust_waiting "$t"; then die "$slug: the prompt is still waiting; see: claude-sessions logs $slug"; fi
+  if pane_dead "$t"; then die "$slug: the server exited after trusting; see: claude-sessions logs $slug"; fi
+  say "$slug: trusted $DIR; \"$NAME\" should now appear in the Claude app."
+}
+
+cmd_attach() {
+  lookup "$1"
+  has_tmux "$(tmux_name "$1")" || die "$1 is not running"
+  [ -t 0 ] || die "attach needs a terminal"
+  exec tmux attach-session -t "=$(tmux_name "$1")"
+}
+
+cmd_status() {
+  local s t state pids active fmt="%-10s %-22s %-9s %-7s %s\n"
+  # shellcheck disable=SC2059
+  printf "$fmt" SLUG NAME STATE CONVS DIRECTORY
+  for s in $(slugs); do
+    lookup "$s"
+    t="$(tmux_name "$s")"
+    if has_tmux "$t"; then
+      if pane_dead "$t"; then state=exited; else state=running; fi
+    elif [ ! -d "$DIR" ]; then
+      state=missing
+    else
+      pids="$(rc_pids_in "$DIR")"
+      if [ -n "$pids" ]; then state=external; else state=stopped; fi
+    fi
+    active=-
+    if [ "$state" = running ] && command -v jq >/dev/null 2>&1; then
+      active="$(claude agents --json 2>/dev/null | jq --arg d "$(cd "$DIR" && pwd -P)" '[.[] | select(.cwd == $d)] | length' 2>/dev/null || echo '?')"
+    fi
+    # shellcheck disable=SC2059
+    printf "$fmt" "$s" "$NAME" "$state" "$active" "$DIR"
+  done
+  say ""
+  say "running: Remote Control server in tmux claude-<slug>   external: started outside claude-sessions"
+  say "exited: server ended (see: logs <slug>; start clears it)   CONVS: active conversations (capacity $CAPACITY)"
+}
+
+cmd_init() {
+  local slug="$1" tpl f
+  lookup "$slug"
+  tpl="$TEMPLATES/$slug"
+  [ -d "$tpl" ] || die "no template for $slug in $TEMPLATES (only projects without their own remote need one)"
+  if [ ! -d "$DIR" ]; then
+    say "create  $DIR"
+    mkdir -p "$DIR"
+  fi
+  if ! git -C "$DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    say "git init $DIR"
+    git -C "$DIR" init -q
+  fi
+  (cd "$tpl" && find . -type f) | while IFS= read -r f; do
+    f="${f#./}"
+    if [ -e "$DIR/$f" ]; then
+      if cmp -s "$tpl/$f" "$DIR/$f"; then say "ok      $f"; else say "differs $f (kept the project's copy; compare with $tpl/$f)"; fi
+    else
+      mkdir -p "$(dirname "$DIR/$f")"
+      cp -p "$tpl/$f" "$DIR/$f"
+      say "add     $f"
+    fi
+  done
+}
+
+cmd_doctor() {
+  local bad=0 s f settings="$HOME/.claude/settings.json" mode
+  ok() { say "  ok    $*"; }
+  warn() { say "  WARN  $*"; bad=1; }
+  say "tools"
+  for f in tmux claude jq git; do
+    if command -v "$f" >/dev/null 2>&1; then ok "$f"; else warn "$f not found"; fi
+  done
+  command -v claude >/dev/null 2>&1 && ok "claude $(claude --version 2>/dev/null | head -n1)"
+  say "security settings ($settings)"
+  if command -v jq >/dev/null 2>&1 && [ -f "$settings" ]; then
+    jq -e '[.hooks.PreToolUse[]?.hooks[]?.command] | any(test("guard\\.sh"))' "$settings" >/dev/null && ok "guard hook registered" || warn "guard hook not registered (run setup.sh --apply)"
+    jq -e '[.hooks.PreToolUse[]?.hooks[]?.command] | any(test("edit-lock\\.sh"))' "$settings" >/dev/null && ok "edit-lock hook registered" || warn "edit-lock hook not registered (run setup.sh --apply)"
+    ok "$(jq '.permissions.deny | length' "$settings") deny rules, $(jq '.permissions.ask // [] | length' "$settings") ask rules"
+    jq -e '.disableAllHooks == true' "$settings" >/dev/null && warn "disableAllHooks is true"
+    mode="$(jq -r '.permissions.defaultMode // "default"' "$settings")"
+    case "$mode" in default | plan) ok "defaultMode: $mode" ;; *) warn "defaultMode is $mode" ;; esac
+  else
+    warn "cannot read $settings (or jq missing)"
+  fi
+  for f in guard.sh edit-lock.sh; do
+    [ -x "$HOME/.claude/hooks/$f" ] && ok "hook $f installed and executable" || warn "hook $f missing or not executable"
+  done
+  say "projects (server permission mode: $PERMISSION_MODE, spawn: $SPAWN_MODE, capacity: $CAPACITY)"
+  for s in $(slugs); do
+    lookup "$s"
+    if [ ! -d "$DIR" ]; then warn "$s: $DIR missing"; continue; fi
+    for f in "$DIR/.claude/settings.json" "$DIR/.claude/settings.local.json"; do
+      [ -f "$f" ] || continue
+      if command -v jq >/dev/null 2>&1; then
+        mode="$(jq -r '.permissions.defaultMode // "default"' "$f" 2>/dev/null || echo invalid)"
+        case "$mode" in default | plan) ;; *) warn "$s: $f sets defaultMode $mode" ;; esac
+        jq -e '.disableAllHooks == true' "$f" >/dev/null 2>&1 && warn "$s: $f disables hooks"
+      fi
+    done
+    if command -v jq >/dev/null 2>&1 && [ -f "$HOME/.claude.json" ]; then
+      if jq -e --arg p "$(cd "$DIR" && pwd -P)" '.projects[$p].hasTrustDialogAccepted == true' "$HOME/.claude.json" >/dev/null 2>&1; then
+        ok "$s: folder trusted"
+      else
+        warn "$s: folder not trusted yet; the first start waits for the trust prompt (claude-sessions trust $s --yes, after the user approves)"
+      fi
+    fi
+  done
+  return $bad
+}
+
+# ---------------------------------------------------------------- main
+
+[ $# -ge 1 ] || { usage; exit 1; }
+command -v tmux >/dev/null 2>&1 || [ "$1" = doctor ] || die "tmux is required (brew install tmux / apt install tmux)"
+[ -f "$CONF" ] || die "missing config $CONF"
+cmd="$1"
+shift
+case "$cmd" in
+  status | list) cmd_status ;;
+  start) [ $# -eq 1 ] || die "usage: start <slug|all>"; cmd_start "$1" ;;
+  resume) [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: resume <slug> [session-id]"; cmd_resume "$@" ;;
+  stop) [ $# -ge 1 ] || die "usage: stop <slug> --yes"; cmd_stop "$1" "${2:-}" ;;
+  restart)
+    [ $# -ge 1 ] || die "usage: restart <slug> --yes"
+    cmd_stop "$1" "${2:-}"
+    sleep 1
+    cmd_start "$1"
+    ;;
+  logs) [ $# -ge 1 ] || die "usage: logs <slug> [lines]"; cmd_logs "$1" "${2:-40}" ;;
+  trust) [ $# -ge 1 ] || die "usage: trust <slug> --yes"; cmd_trust "$1" "${2:-}" ;;
+  attach) [ $# -eq 1 ] || die "usage: attach <slug>"; cmd_attach "$1" ;;
+  init) [ $# -eq 1 ] || die "usage: init <slug>"; cmd_init "$1" ;;
+  doctor) cmd_doctor ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac
