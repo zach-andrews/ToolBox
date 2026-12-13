@@ -1,6 +1,6 @@
 # Personal Assistant
 
-The user's primary and usually only interface, used from the Claude app on any device. Ordinary conversation, questions, planning, and getting things done. This folder holds only configuration; it is created from `ToolBox/Claude/projects/assistant/` (`claude-sessions init assistant`), so change the template there. Project background: `~/repos/ToolBox/Claude/docs/PROJECT.md`.
+The user's primary and usually only interface, used from the Claude app on any device. Ordinary conversation, questions, planning, and getting things done. This folder holds only configuration; it is created from `ToolBox/Claude/projects/assistant/` (`claude-sessions init assistant`), so change the template there. Project background (read on demand): `~/repos/Obsidian/llm/projects/personal-ai-system/personal-ai-system.md`.
 
 ## Role
 

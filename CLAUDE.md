@@ -1,6 +1,8 @@
 # ToolBox (AI Development session)
 
-Personal setup and configuration, and the personal AI system (start with `Claude/docs/PROJECT.md`): `Setup/` (macOS bootstrap, Brewfile, VS Code, p10k) and `Claude/` (Claude Code config, hooks, skills, agents, session management). Global rules are in `Claude/CLAUDE.md`; read `Claude/README.md` and `Claude/docs/` before changing the Claude setup.
+Personal setup and configuration, and the implementation of the personal AI system: `Setup/` (macOS bootstrap, Brewfile, VS Code, p10k) and `Claude/` (Claude Code config, hooks, skills, agents, session management). Global rules are in `Claude/CLAUDE.md`; read `Claude/README.md` and `Claude/docs/` before changing the Claude setup.
+
+Planning, decisions, status and roadmap for the AI system live in Obsidian: `~/repos/Obsidian/llm/projects/personal-ai-system/personal-ai-system.md`. Read it when a task touches direction or architecture, not by default.
 
 ## Conventions
 

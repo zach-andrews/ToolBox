@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Claude's own SSH keys, without exposing private keys.
+#
+#   claude-ssh-key ensure <name>                    create ~/.ssh/claude_<name> if missing; print its public key
+#   claude-ssh-key pub <name>                       print the public key
+#   claude-ssh-key host <name> <hostname> [alias]   use that key for <hostname> (and alias) in ~/.ssh/config
+#
+# The guard blocks Claude from ~/.ssh. This script is the reviewed exception:
+# it never prints, copies or moves a private key. Bash 3.2+, Linux and macOS.
+
+set -euo pipefail
+
+DIR="$HOME/.ssh"
+die() { echo "claude-ssh-key: $*" >&2; exit 1; }
+valid() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "invalid name: $1"; }
+key() { printf '%s/claude_%s' "$DIR" "$1"; }
+usage() { sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  ensure)
+    [ $# -eq 1 ] || usage
+    valid "$1"
+    mkdir -p "$DIR" && chmod 700 "$DIR"
+    k="$(key "$1")"
+    [ -f "$k" ] || ssh-keygen -q -t ed25519 -N '' -C "claude@$(hostname -s) $1" -f "$k"
+    cat "$k.pub"
+    ;;
+  pub)
+    [ $# -eq 1 ] || usage
+    valid "$1"
+    cat "$(key "$1").pub"
+    ;;
+  host)
+    [ $# -ge 2 ] && [ $# -le 3 ] || usage
+    valid "$1"
+    [[ "$2" =~ ^[A-Za-z0-9.-]+$ ]] || die "invalid hostname: $2"
+    [ $# -eq 3 ] && valid "$3"
+    k="$(key "$1")"
+    [ -f "$k" ] || die "no key '$1'; run: claude-ssh-key ensure $1"
+    cfg="$DIR/config"
+    touch "$cfg" && chmod 600 "$cfg"
+    if awk -v h="$2" '$1 == "Host" { for (i = 2; i <= NF; i++) if ($i == h) f = 1 } END { exit !f }' "$cfg"; then
+      echo "Host $2 is already in $cfg; not changed"
+    else
+      printf '\nHost %s%s\n  HostName %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n' \
+        "$2" "${3:+ $3}" "$2" "$k" >>"$cfg"
+      echo "added Host $2${3:+ ($3)} using claude_$1"
+    fi
+    ;;
+  *) usage ;;
+esac

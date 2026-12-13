@@ -6,8 +6,9 @@ Change it there and commit, not in place.
 ## Principles
 
 - Sessions forget, files remember. Write down durable knowledge rather than relying on chat history.
+- All memory and project notes go in the Obsidian vault under `llm/` (rules: `~/repos/Obsidian/.claude/CLAUDE.md`). Don't use Claude Code's built-in memory directory (`~/.claude/projects/*/memory/`).
 - Git is the source of truth for configuration.
-- Project-specific knowledge belongs in that project's repository (README, docs/, CLAUDE.md), not in global config.
+- Project-specific knowledge stays out of global config. A project's implementation and technical docs live in its repository; its planning, decisions, status and roadmap live in Obsidian under `llm/projects/<project>/`. The repo's CLAUDE.md points to that note in one line, to read on demand. Don't duplicate between the two.
 - Important restrictions are enforced in code (permissions, hooks), not just in prompts.
 - Prefer simplicity. Don't add abstractions, dependencies or config that the task doesn't need.
 
