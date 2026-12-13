@@ -44,8 +44,12 @@ Hardware:  ai-dev VM now, Mac Mini later; Proxmox, Synology, Docker VM, Home Ass
 
 | Decision | Why |
 |---|---|
-| One permanent Personal Assistant, specialists as subagents | Four permanent sessions cluttered the app and cost context; subagents are native, isolated and start only when needed |
-| Separate sessions only for a demonstrated need | Most tasks fit a subagent; extra sessions need managing |
+| Projects are the unit of organisation | Each high-level project (repo) keeps its own CLAUDE.md, docs and skills, so context stays small and focused. Projects, sessions, subagents and conversations are separate concepts: fewer sessions doesn't mean fewer projects |
+| One permanent Personal Assistant as entry point and coordinator, with a small context of its own | Four permanent sessions cluttered the app. Personal Assistant knows the projects, not their contents |
+| Delegated work goes to that project's subagent | Runs in its own context and returns a summary; reads the project's CLAUDE.md and skills first (by instruction, verified); approval prompts reach the app, so it can make changes in the same conversation |
+| Project sessions on demand | For an extended conversation about one project, start its session (full native project context), open it directly in the app, stop it afterwards |
+| Headless runs (`claude -p` in the project folder) kept as an option | Verified: they load project context natively, but can't ask for approval, so they can only investigate. Use if a project's skills or settings outgrow the subagent approach |
+| Access control is not a goal | All the user's own hardware and projects; organisation and ease of use matter more. Credential protection (guard, deny rules) and manual approval stay |
 | Manual approval everywhere, no auto or bypass mode | The user approves actions; access is not authorization |
 | Obsidian is Claude's memory; AI notes go in `llm/` | The user shouldn't maintain notes for Claude. "Remember this" authorizes a write; the user's own notes, deletes and restructuring need asking; no vault commits without approval. Enforced by instructions plus manual approval prompts, not a custom permission scheme |
 | Guard hook plus deny rules, enforced in code | Prompts alone don't protect credentials. False-positive handling is finished; don't harden it further without a real case |
