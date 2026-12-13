@@ -70,6 +70,7 @@ Verified on 2026-12-13 with Claude Code 2.1.346, between AI Development and Home
 - The receiving session had its project `CLAUDE.md` and the `sessions` skill loaded, and reported mode `prompting` (not auto).
 - Hooks: an Edit requested by a peer was blocked by the `edit-lock` hook in the receiving session.
 - Loops: asked to forward a request to a third session, the receiver declined, citing the rules.
+- Approval: a Write requested by a peer waited for a permission prompt in the receiving session and ran only after the user approved it in the app. The receiving session then said no prompt had been needed, which was wrong: a session's own account of approvals isn't reliable evidence.
 - Per the tool's documentation, a session in a different permission mode from the sender holds incoming peer messages for its user's approval.
 
 ## Permissions
