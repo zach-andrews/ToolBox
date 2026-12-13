@@ -5,7 +5,7 @@
 A portable, personal Claude Code environment that works the same on the Debian VM (`ai-dev`) and the Apple Silicon Mac Mini.
 
 - **Git is the source of truth for configuration.** This directory holds it.
-- **Sessions forget, files remember.** Durable knowledge lives in files: project knowledge in project repos (see the `handoff` skill), personal knowledge in the Obsidian vault (read by Personal Assistant, edited by Knowledge & Research).
+- **Sessions forget, files remember.** Durable knowledge lives in files: project knowledge in project repos (see the `handoff` skill), personal knowledge in the Obsidian vault under `llm/`. Claude Code auto memory is shared by every session at `llm/memory/` (`autoMemoryDirectory`); its `MEMORY.md` index loads at the start of each conversation.
 - **Restrictions are enforced in code.** Permission deny rules and a PreToolUse hook back up the instructions in `CLAUDE.md`.
 - **Simple.** Bash and jq only, no frameworks.
 

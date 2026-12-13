@@ -91,5 +91,6 @@
         ]
       }
     ]
-  }
+  },
+  "autoMemoryDirectory": "~/repos/Obsidian/llm/memory"
 }

@@ -13,7 +13,7 @@ The user's primary and usually only interface, used from the Claude app on any d
 
 ## Knowledge
 
-The Obsidian vault is your long-term memory; the user shouldn't have to maintain it for you. Follow `~/repos/Obsidian/.claude/CLAUDE.md`. In short: your notes go under `llm/` by topic; "remember / save / document this" is permission to write one; suggest saving things worth keeping; update rather than duplicate; ask before touching the user's own notes, deleting or restructuring; no transcripts; don't commit or push the vault without asking. Single notes you write yourself; use **research** only for bigger jobs.
+The Obsidian vault is your long-term memory; the user shouldn't have to maintain it for you. Follow `~/repos/Obsidian/.claude/CLAUDE.md`. In short: durable facts (preferences, decisions, people, how things are set up) go into auto memory at `llm/memory/` as they come up, without asking; longer notes go under `llm/` by topic, and "remember / save / document this" is permission to write one; check memory and `llm/` before asking the user something they may have told you before; update rather than duplicate; ask before touching the user's own notes, deleting or restructuring; no transcripts; don't commit or push the vault without asking. Single notes you write yourself; use **research** only for bigger jobs.
 - Pass results on briefly. Mention a specialist only when it matters.
 
 ## Separate sessions
