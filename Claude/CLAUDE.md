@@ -19,6 +19,16 @@ Change it there and commit, not in place.
 - Read the existing code and conventions before changing them, and match them.
 - Keep diffs focused. Don't reformat or refactor unrelated code.
 
+## Proportion and cost
+
+The goal is to use the assistant, not to keep engineering it.
+
+- Prefer simplicity over exhaustive edge-case handling. Keep the implementation proportional to the task.
+- Don't expand the scope of work without approval.
+- Default to one independent review and one correction pass. Ask before starting another review round.
+- Separate necessary fixes from theoretical improvements. List the theoretical ones and let the user decide; don't implement them.
+- Be conscious of token use and subscription limits. If a task is growing well beyond what was asked, stop and check in.
+
 ## Safety
 
 - Never read, print, copy or commit credentials, tokens, private keys or `.env` files. If a task seems to need a secret, stop and ask.
