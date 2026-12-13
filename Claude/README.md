@@ -1,6 +1,6 @@
 # Claude
 
-Version-controlled configuration for Claude Code: global instructions, settings and permissions, subagents, skills and guard hooks.
+Version-controlled configuration for Claude Code: global instructions, settings and permissions, subagents, skills, guard hooks, and persistent per-project Remote Control sessions.
 
 **Opt-in only.** Nothing else in ToolBox (`Setup/mac.sh`, the Brewfile, the VS Code setup) installs or configures Claude. Don't run this on work machines.
 
@@ -11,14 +11,17 @@ Version-controlled configuration for Claude Code: global instructions, settings 
 | `CLAUDE.md` | Global instructions | symlink `~/.claude/CLAUDE.md` |
 | `settings.json` | Managed keys only: `permissions`, `hooks` | merged into `~/.claude/settings.json` |
 | `agents/*.md` | Subagents (`reviewer`) | symlink per file in `~/.claude/agents/` |
-| `skills/<name>/` | Skills (`handoff`) | symlink per directory in `~/.claude/skills/` |
-| `hooks/*` | Guard hooks (`guard.sh`) | symlink per file in `~/.claude/hooks/` |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) | — |
-| `tests/` | Hook tests | — |
+| `skills/<name>/` | Skills (`handoff`, `sessions`) | symlink per directory in `~/.claude/skills/` |
+| `hooks/*` | Hooks (`guard.sh`, `edit-lock.sh`) | symlink per file in `~/.claude/hooks/` |
+| `bin/*` | Commands (`claude-sessions`) | symlink per file in `~/.local/bin/` |
+| `sessions/sessions.conf` | Persistent project sessions | read by `claude-sessions` |
+| `projects/<slug>/` | Templates for projects without their own repo (`assistant`) | `claude-sessions init <slug>` |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), [Sessions](docs/SESSIONS.md) | — |
+| `tests/` | Hook and script tests | — |
 
 ## Usage
 
-Requirements: bash, jq, Linux or macOS.
+Requirements: bash, jq, tmux (for sessions), Linux or macOS. `~/.local/bin` must be on `PATH`.
 
 ```bash
 cd ~/repos/ToolBox/Claude
@@ -27,7 +30,13 @@ cd ~/repos/ToolBox/Claude
 ./setup.sh --uninstall          # dry run of uninstall
 ./setup.sh --uninstall --apply  # remove our symlinks and managed settings keys
 bash tests/test-guard.sh        # run the guard hook tests
+bash tests/test-edit-lock.sh    # edit-lock hook tests
+bash tests/test-sessions.sh     # claude-sessions tests (private tmux server, starts nothing)
+claude-sessions doctor          # check tools, security settings and folder trust
+claude-sessions start all       # start every project's Remote Control server
 ```
+
+See [docs/SESSIONS.md](docs/SESSIONS.md) for sessions: start vs. resume, limits, messaging and permissions.
 
 Restart Claude Code after installing. To check it's working, run `/agents` (shows `reviewer`) and `/hooks` (shows the PreToolUse guard).
 

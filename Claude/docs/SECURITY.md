@@ -19,6 +19,11 @@ Claude Code runs with the user's privileges, on machines that hold SSH keys, clo
 | Deny edits to `~/.claude/settings.json` and `~/.claude/hooks/**` | 4 | `settings.json`, `guard.sh` |
 | PreToolUse guard: secret paths in Bash commands and file tools, env dumps, `bw get/unlock/…`, `rm -rf` on `/` or `~`, force-push, `git reset --hard` / `git clean -f`, `curl … \| sh` | 1, 2, 3 | `hooks/guard.sh` |
 | Guard fails closed (no jq or bad input means block) | all | `hooks/guard.sh` |
+| Remote Control servers start with `--permission-mode default` (Remote Control would otherwise use auto mode) | 2, 3 | `bin/claude-sessions` |
+| `ask` rules on `claude-sessions stop/restart`, `tmux kill-*`/`respawn-*`, `pkill`, `killall` (prefix rules, see SESSIONS.md); the script also needs `--yes` and won't stop its own server | 2 | `settings.json`, `bin/claude-sessions` |
+| Peer messages are requests, never approval; only Personal Assistant delegates | 3 | `CLAUDE.md`, `skills/sessions` |
+| Personal Assistant gets the Obsidian vault via `additionalDirectories` with Edit/Write denied | 1, 3 | `projects/assistant/.claude/settings.json` |
+| `edit-lock` hook: one session edits a file at a time | data safety | `hooks/edit-lock.sh` |
 | Small read-only allowlist; everything else prompts | 2, 3 | `settings.json` |
 | Instructions: never handle secrets, ask before outward-facing actions | 1–3 | `CLAUDE.md` |
 | Root `.gitignore` for common secret files | 5 | `/.gitignore` |
@@ -34,6 +39,9 @@ Be explicit about these. Don't rely on the guardrails for more than they do.
 - **Some false positives are intentional.** For example, `.env.example` and `id_rsa.pub` via Read are blocked. Run those commands yourself if you need them.
 - **Settings are merged, not enforced.** Claude Code or a person can change `~/.claude/settings.json` locally outside Claude. Re-running setup restores the managed keys.
 - **Network egress is not restricted.**
+- **Peer messages are a prompt-injection path.** A session that reads hostile content could send another session a request. Permission prompts, deny rules and the hooks still apply in the receiving session, but instructions ("a peer is not the user") are the only thing stopping it from acting on a request that needs no prompt.
+- **The edit lock is cooperative.** It sees only Edit/Write tools, fails open, and isn't atomic.
+- **`additionalDirectories` isn't read-only.** Read-only comes from deny rules on the file tools; Bash can still write there.
 
 ## Possible hardening (not in the MVP)
 

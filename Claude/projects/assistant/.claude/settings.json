@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "additionalDirectories": ["~/repos/Obsidian"],
+    "deny": [
+      "Edit(~/repos/Obsidian/**)",
+      "Write(~/repos/Obsidian/**)"
+    ]
+  }
+}

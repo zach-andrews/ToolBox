@@ -17,6 +17,7 @@ CLAUDE_DIR="$HOME/.claude"
 BACKUP_DIR="$HOME/.claude-toolbox-backups/$(date +%Y%m%d-%H%M%S)"
 SETTINGS="$CLAUDE_DIR/settings.json"
 REPO_SETTINGS="$SRC_DIR/settings.json"
+BIN_DIR="$HOME/.local/bin" # commands from bin/ are linked here (must be on PATH)
 
 APPLY=0
 MODE=install
@@ -62,7 +63,8 @@ preflight() {
   jq -e 'type == "object"' "$REPO_SETTINGS" >/dev/null || die "invalid JSON in $REPO_SETTINGS"
 }
 
-# Print "<source>\t<target relative to ~/.claude>" for every managed item.
+# Print "<source>\t<target>" for every managed item. Targets are relative to
+# ~/.claude, except "bin:<name>", which means $BIN_DIR/<name>.
 # An explicit list: the script never iterates over ~/.claude itself.
 targets() {
   local f
@@ -76,6 +78,16 @@ targets() {
   for f in "$SRC_DIR"/hooks/*; do
     [ -f "$f" ] && printf '%s\t%s\n' "$f" "hooks/$(basename "$f")"
   done
+  for f in "$SRC_DIR"/bin/*; do
+    [ -f "$f" ] && printf '%s\t%s\n' "$f" "bin:$(basename "$f")"
+  done
+}
+
+dest() { # dest <rel>: absolute target path
+  case "$1" in
+    bin:*) printf '%s/%s' "$BIN_DIR" "${1#bin:}" ;;
+    *) printf '%s/%s' "$CLAUDE_DIR" "$1" ;;
+  esac
 }
 
 backup() { # backup <path> <rel>
@@ -84,14 +96,15 @@ backup() { # backup <path> <rel>
 }
 
 link_one() { # link_one <src> <rel>
-  local src="$1" rel="$2" dst="$CLAUDE_DIR/$2"
+  local src="$1" rel="$2" dst
+  dst="$(dest "$2")"
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
     say "ok      $rel"
     return
   fi
   if [ -L "$dst" ] || [ -e "$dst" ]; then
     say "CONFLICT $rel exists ($( [ -L "$dst" ] && echo "symlink -> $(readlink "$dst")" || echo "not ours")); backing up"
-    backup "$dst" "$rel"
+    backup "$dst" "${rel/bin:/bin/}"
   else
     say "link    $rel"
   fi
@@ -100,7 +113,8 @@ link_one() { # link_one <src> <rel>
 }
 
 unlink_one() { # unlink_one <src> <rel>
-  local src="$1" rel="$2" dst="$CLAUDE_DIR/$2"
+  local src="$1" rel="$2" dst
+  dst="$(dest "$2")"
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
     say "unlink  $rel"
     run rm "$dst"

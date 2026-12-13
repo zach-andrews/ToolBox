@@ -29,6 +29,24 @@
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
       "Bash(git push --force-with-lease:*)"
+    ],
+    "ask": [
+      "Bash(claude-sessions stop:*)",
+      "Bash(claude-sessions restart:*)",
+      "Bash(~/.local/bin/claude-sessions stop:*)",
+      "Bash(~/.local/bin/claude-sessions restart:*)",
+      "Bash(Claude/bin/claude-sessions stop:*)",
+      "Bash(Claude/bin/claude-sessions restart:*)",
+      "Bash(bash Claude/bin/claude-sessions stop:*)",
+      "Bash(bash Claude/bin/claude-sessions restart:*)",
+      "Bash(tmux kill-session:*)",
+      "Bash(tmux kill-server:*)",
+      "Bash(tmux kill-window:*)",
+      "Bash(tmux kill-pane:*)",
+      "Bash(tmux respawn-pane:*)",
+      "Bash(tmux respawn-window:*)",
+      "Bash(pkill:*)",
+      "Bash(killall:*)"
     ]
   },
   "hooks": {
@@ -39,6 +57,25 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/edit-lock.sh\""
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/edit-lock.sh\" release"
           }
         ]
       }

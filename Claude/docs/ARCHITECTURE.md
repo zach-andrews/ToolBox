@@ -18,6 +18,16 @@ ToolBox/Claude/  ──(setup.sh)──>  ~/.claude/
   skills/x/        symlink         skills/x/
   hooks/x          symlink         hooks/x
   settings.json    jq deep-merge   settings.json   (also holds Claude's runtime keys)
+  bin/x            symlink         ~/.local/bin/x
+```
+
+Persistent sessions (see [SESSIONS.md](SESSIONS.md)):
+
+```
+sessions/sessions.conf ──> claude-sessions start <slug>
+                             └─ tmux "claude-<slug>" (cwd = project)
+                                  └─ claude remote-control --spawn same-dir --capacity 2 --permission-mode default
+                                       └─ up to 2 conversations, shown in the Claude app
 ```
 
 Claude Code also reads project-level `.claude/` and `CLAUDE.md` from each repository. Project-specific rules belong there, not here.
@@ -32,6 +42,11 @@ Claude Code also reads project-level `.claude/` and `CLAUDE.md` from each reposi
 | Dry run by default, `--apply` required | Opt-in installation. Nothing in `Setup/` calls this script. |
 | Backups in `~/.claude-toolbox-backups/<timestamp>/` | Outside `~/.claude/`, so they don't mix with Claude's own `backups/`. Nothing is ever deleted. |
 | Explicit list of targets | The script never iterates over `~/.claude/`, so it can't touch credentials or session data by accident. |
+| tmux for persistence, not systemd/launchd | Same on Linux and macOS, survives SSH disconnects, and the session name is a lock. Starting at boot is a later, OS-specific step. |
+| Native Remote Control, ListAgents and SendMessage | No orchestration framework. External tools (e.g. Herder) are only worth considering if a native gap shows up. |
+| `same-dir` spawn, capacity 2, plus `edit-lock` hook | Projects share one working tree; the hook keeps two conversations from editing one file at once. |
+| Permission mode passed explicitly | Remote Control otherwise starts project sessions in auto mode. |
+| Project instructions in each project repo | Only `assistant` (no remote of its own) is templated in ToolBox. |
 | Hook path `$HOME/.claude/hooks/guard.sh` | The same settings work on Linux and macOS regardless of where the repo is cloned. |
 | bash 3.2 compatible | macOS ships bash 3.2 at `/bin/bash`. |
 
