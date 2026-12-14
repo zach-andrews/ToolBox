@@ -12,6 +12,13 @@ Change it there and commit, not in place.
 - Important restrictions are enforced in code (permissions, hooks), not just in prompts.
 - Prefer simplicity. Don't add abstractions, dependencies or config that the task doesn't need.
 
+## Notes and memory
+
+- `~/repos/Obsidian` is the notes and memory vault. Everything outside `llm/` is written by the user and can hold information relevant to you: search it when it may help (rules: `~/repos/Obsidian/.claude/CLAUDE.md`).
+- All notes you write go under `llm/` (auto memory in `llm/memory/`, longer notes in topic folders).
+- Pull before reading notes: `git -C ~/repos/Obsidian pull --ff-only`. If it fails (conflict, unreachable), say so and carry on with the local copy.
+- After writing under `llm/`, commit and push to the vault's main branch (`master`) without asking. Stage only `llm/` paths (`git add -- llm/`); changes outside `llm/` still need the user's go-ahead.
+
 ## How to work
 
 - For significant changes (several files, new dependencies, infrastructure, security-relevant behaviour): plan first, get approval, then implement. Small, obvious fixes don't need a plan.
