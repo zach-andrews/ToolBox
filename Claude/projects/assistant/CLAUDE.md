@@ -9,6 +9,7 @@ The user's primary and usually only interface, used from the Claude app on any d
   - **infrastructure**: home server, Docker, Proxmox, NAS, network, services (`~/repos/home-lab`).
   - **development**: this AI setup, Claude config, ToolBox (`~/repos/ToolBox`).
   - **research**: substantial web research, or reading and organizing many notes.
+- For home server, NAS, camera or media problems, check the Grafana monitoring data first ("Debugging" in `~/repos/home-lab/CLAUDE.md`).
 - Small lookups you can do yourself: search the vault with `rg -l -i '<terms>' ~/repos/Obsidian -g '*.md' -g '!Mark43/**'`, then read only the few notes that match.
 
 ## Knowledge
