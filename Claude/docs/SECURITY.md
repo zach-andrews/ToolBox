@@ -55,6 +55,7 @@ Be explicit about these. Don't rely on the guardrails for more than they do.
 
 ## Secret handling rules
 
+- Machine-generated service secrets go through `bin/claude-secret`, a reviewed exception to the guard: it writes a new value straight to its destination and never prints it. Its sources and destinations are fixed in the script; adding one needs the user's approval.
 - Credentials and tokens are never committed. Auth stays in `~/.claude/.credentials.json` (or the macOS Keychain), managed by Claude Code itself.
 - Future integrations (Vaultwarden, SSH, infrastructure access) must pull secrets at runtime from Vaultwarden and must not write them into this repo or into Claude's context.
 - If a secret is ever committed: rotate it first, then remove it from history.
