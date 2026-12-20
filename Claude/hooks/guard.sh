@@ -22,13 +22,24 @@ tool=$(printf '%s' "$input" | jq -er '.tool_name' 2>/dev/null) \
   || block "could not parse hook input"
 
 # Secret locations, matched against file paths given to file tools.
-PATH_SECRET_RE='(\.credentials\.json$|(^|/)\.ssh(/|$)|(^|/)\.env(\.[^/]*)?$|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.netrc$|(^|/)\.gnupg(/|$)|(^|/)bitwarden( cli)?(/|$)|vaultwarden|vw-data)'
+PATH_SECRET_RE='(\.credentials\.json$|(^|/)\.ssh(/|$)|(^|/)\.env(\.[^/]*)?$|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.netrc$|(^|/)\.gnupg(/|$)|(^|/)bitwarden( cli)?(/|$)|(^|/)(vaultwarden|bitwardenrs)([_-][^/]*)?(/|$)|vw-data)'
 
-# Secret locations, matched against shell command text. (The word
-# vaultwarden is matched anywhere, as before; mentions in docs and commit
-# messages pass because strip_data removes them first. bitwardenrs is the
-# container name in home-lab, and bitwarden/ its data directory.)
-CMD_SECRET_RE='(\.credentials\.json|(^|[/[:space:]~"'"'"'=<>(`])\.ssh(/|[[:space:]"'"'"';|&)<>`\]|$)|(^|[/[:space:]"'"'"'=<>(`])\.env(\.[A-Za-z0-9_-]+)?([[:space:];|&)<>`"'"'"'\]|$)|\.pem([^A-Za-z0-9_]|$)|id_(rsa|ed25519|ecdsa|dsa)([^.A-Za-z0-9_]|$)|\.aws/credentials|(^|[/[:space:]~])\.netrc|\.gnupg(/|[[:space:]]|$)|\.config/bitwarden|application support/bitwarden|vaultwarden|vw-data|bitwardenrs|(^|[/[:space:]~"'"'"'=])bitwarden/)'
+# Secret locations, matched against shell command text. (bitwarden/ is the
+# Vaultwarden data directory in home-lab.)
+CMD_SECRET_RE='(\.credentials\.json|(^|[/[:space:]~"'"'"'=<>(`])\.ssh(/|[[:space:]"'"'"';|&)<>`\]|$)|(^|[/[:space:]"'"'"'=<>(`])\.env(\.[A-Za-z0-9_-]+)?([[:space:];|&)<>`"'"'"'\]|$)|\.pem([^A-Za-z0-9_]|$)|id_(rsa|ed25519|ecdsa|dsa)([^.A-Za-z0-9_]|$)|\.aws/credentials|(^|[/[:space:]~])\.netrc|\.gnupg(/|[[:space:]]|$)|\.config/bitwarden|application support/bitwarden|(^|[/[:space:]~"'"'"'=])bitwarden/|/bitwarden([[:space:]"'"'"';|&):*`]|$))'
+
+# Vaultwarden data and container (bitwardenrs is the container name in
+# home-lab). Naming the service is allowed (grep, curl, docker ps, logs,
+# restart). Blocked: the name as part of a path or glob, as an argument to a
+# command that reads or copies files, and docker commands that open the
+# container or show its config (exec, cp, inspect, run, ...). A path ends the
+# name with / * : whitespace, a quote or ;|&), so vaultwarden.md and a host
+# name like vaultwarden.home.lan pass. The image name vaultwarden/server is
+# removed before matching (vw_text).
+VW_NAME='(vaultwarden|bitwardenrs|vw-data)'
+CMD_VW_PATH_RE="[/~*]$VW_NAME([_-][A-Za-z0-9_-]*)?([/*:[:space:]\"';|&)\`]|$)|$VW_NAME[A-Za-z0-9_-]*[/*]"
+CMD_VW_FILE_RE="(^|[;&|([:space:]])(cat|less|more|head|tail|cp|mv|rsync|scp|tar|zip|sqlite3|ls|cd|find|du|strings|xxd|od|base64)[[:space:]]([^;&|]*[[:space:]])?['\"]?($VW_NAME|bitwarden([[:space:]/'\"]|$))"
+CMD_VW_DOCKER_RE="docker(-compose)?([[:space:]][^;&|]*)?[[:space:]](exec|cp|inspect|export|commit|attach|debug|diff|run)[[:space:]]([^;&|]*)?$VW_NAME"
 
 # `docker compose config` (alias: convert) prints the compose file with .env values filled in.
 CMD_COMPOSE_CONFIG_RE='docker([[:space:]]+compose|-compose)([[:space:]]+[^;&|]*)?[[:space:]](config|convert)([[:space:]]|$)'
@@ -276,6 +287,9 @@ case "$tool" in
     [ -z "$cmd" ] && exit 0
     text=$(analysed_text "$cmd")
     matches "$CMD_SECRET_RE" "$text" && block "command references a secret/credential location"
+    vw_text=$(printf '%s' "$text" | sed 's#[Vv]aultwarden/server##g')
+    { matches "$CMD_VW_PATH_RE" "$vw_text" || matches "$CMD_VW_FILE_RE" "$vw_text" || matches "$CMD_VW_DOCKER_RE" "$vw_text"; } \
+      && block "command touches Vaultwarden data or opens its container"
     compose_config_unquiet "$text" && block "docker compose config prints .env values; use --quiet"
     matches "$CMD_ENVDUMP_RE" "$text" && block "dumping the environment may expose secrets"
     matches "$CMD_BW_RE" "$text" && block "Bitwarden CLI secret access is not allowed"

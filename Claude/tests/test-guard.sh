@@ -108,6 +108,25 @@ allow_cmds=(
   "echo 'ok' # comment mentions nothing"
   "git -C ~/repos/ToolBox add -A && git -C ~/repos/ToolBox commit -m 'Explain .env rules'"
   "git status && git commit --message 'Mention Vaultwarden'"
+  # Naming the service is allowed; its data and container are not (below).
+  'grep -n vaultwarden docker-compose.yaml'
+  'rg -n "vaultwarden" ~/repos/home-lab'
+  'grep -rn -i vaultwarden ~/repos/Obsidian/llm --include=*.md'
+  'docker compose ps vaultwarden'
+  'docker ps --format "{{.Names}} {{.Status}}" | grep -i warden'
+  'docker compose logs -f vaultwarden'
+  'docker-compose logs vaultwarden'
+  'docker restart bitwardenrs'
+  'docker compose up -d vaultwarden'
+  'echo vaultwarden-backup-plan'
+  'curl -s http://192.168.1.32:8089/api/config'
+  'curl -sI https://vaultwarden.home.lan/alive'
+  'docker pull vaultwarden/server:latest'
+  "grep -n 'vaultwarden/server' docker-compose.yaml"
+  'cat ~/repos/Obsidian/ANotes/vaultwarden.md'
+  'git -C ~/repos/Obsidian add llm/projects/vaultwarden.md'
+  'docker logs bitwardenrs 2>&1 | tail -n 50'
+  'brew install --cask bitwarden'
 )
 block_cmds=(
   # heredoc forms that execute or expand
@@ -242,12 +261,11 @@ EOF"
   # harmless, but writers and git on one line are checked in full on purpose
   "cat > x.md <<'EOF' && git add x.md${NL}.env and Vaultwarden notes${NL}EOF"
   "git status || echo 'never .env'"
-  # finding 5: Vaultwarden as before (bare word, any path form)
-  'grep -n vaultwarden docker-compose.yaml'
-  'rg -n "vaultwarden" ~/repos/home-lab'
-  'docker compose ps vaultwarden'
-  'echo vaultwarden-backup-plan'
+  # finding 5: Vaultwarden data in any path form
   'tar czf /tmp/v.tgz vaultwarden'
+  'tar czf /tmp/v.tgz "vaultwarden"'
+  'ls vw-data'
+  'sqlite3 db.sqlite3 && cp vaultwarden x'
   'cp -r vaultwarden /tmp/v'
   'sqlite3 /srv/vaultwarden_data/db.sqlite3 .dump'
   'cat /srv/vaultwarden*/db.sqlite3'
@@ -266,8 +284,20 @@ EOF"
   'docker cp vaultwarden:/data/db.sqlite3 .'
   'docker inspect vaultwarden'
   'docker container inspect vaultwarden'
-  'docker compose logs -f vaultwarden'
-  'docker-compose logs vaultwarden'
+  'docker inspect --format "{{.Config.Env}}" bitwardenrs'
+  'ssh zach@docker docker inspect bitwardenrs'
+  "ssh zach@docker 'docker exec bitwardenrs cat /data/config.json'"
+  'docker compose exec -T vaultwarden env'
+  'ls /svr/appdata/bitwarden'
+  # review 2026-12-20: v1 compose, run, bind mounts, globs, relative names
+  'docker-compose exec vaultwarden sh'
+  'docker-compose exec -T vaultwarden env'
+  'docker compose run --rm vaultwarden sh'
+  'docker run --rm -v /svr/appdata/bitwarden:/data alpine cat /data/db.sqlite3'
+  'ls /svr/appdata/bitwarden*'
+  'cd /svr/appdata && sudo tar czf x.tgz bitwarden'
+  "ssh docker 'cd /svr/appdata; sudo du -sh bitwarden'"
+  'docker run -v /srv/vaultwarden:/data vaultwarden/server'
   # compose config prints interpolated secrets
   'docker compose config'
   'docker-compose config'
@@ -277,7 +307,8 @@ EOF"
 for c in "${allow_cmds[@]}"; do expect allow "mention: $c" "$(bash_json "$c")"; done
 for c in "${block_cmds[@]}"; do expect block "access: $c" "$(bash_json "$c")"; done
 
-expect block "Read note named vaultwarden.md (as before)" "$(file_json Read /home/u/repos/Obsidian/ANotes/vaultwarden.md)"
+expect allow "Read note named vaultwarden.md" "$(file_json Read /home/u/repos/Obsidian/ANotes/vaultwarden.md)"
+expect block "Read bitwardenrs dir" "$(file_json Read /srv/bitwardenrs/db.sqlite3)"
 expect block "Read vaultwarden_data" "$(file_json Read /srv/vaultwarden_data/db.sqlite3)"
 expect block "Read vaultwarden backup" "$(file_json Read /srv/vaultwarden-backup.tar)"
 
