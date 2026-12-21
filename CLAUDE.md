@@ -9,7 +9,7 @@ Planning, decisions, status and roadmap for the AI system live in Obsidian: `~/r
 - Bash 3.2 compatible (macOS `/bin/bash`), Linux and macOS. No new dependencies beyond bash, jq, tmux, git.
 - Scripts are dry-run or read-only by default. Destructive actions need an explicit flag.
 - Changes to hooks or `settings.json` go through this repo: `Claude/setup.sh` (dry run), then `--apply`. Never edit `~/.claude/` directly.
-- Tests: `bash Claude/tests/test-guard.sh`, `test-edit-lock.sh`, `test-sessions.sh`. Run the relevant ones after changes, and use the `reviewer` agent before committing significant changes.
+- Tests: `bash Claude/tests/test-guard.sh`, `test-edit-lock.sh`, `test-sessions.sh`, `test-claude-vault.sh`. Run the relevant ones after changes, and use the `reviewer` agent before committing significant changes.
 - No host-specific values, session IDs, logs or secrets in the repo (`*.local.*` is git-ignored).
 
 ## Sessions

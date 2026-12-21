@@ -19,6 +19,7 @@
       "Read(~/.netrc)",
       "Read(~/.config/Bitwarden/**)",
       "Read(~/.config/Bitwarden CLI/**)",
+      "Read(~/.config/claude-vault/**)",
       "Read(**/.env)",
       "Read(**/.env.*)",
       "Read(**/*.pem)",

@@ -127,6 +127,11 @@ allow_cmds=(
   'git -C ~/repos/Obsidian add llm/projects/vaultwarden.md'
   'docker logs bitwardenrs 2>&1 | tail -n 50'
   'brew install --cask bitwarden'
+  'claude-vault status'
+  'claude-vault ha GET states'
+  'bash Claude/tests/test-claude-vault.sh'
+  'cat ~/repos/ToolBox/Claude/bin/claude-vault'
+  'cp claude-vault.backup /tmp/x'
 )
 block_cmds=(
   # heredoc forms that execute or expand
@@ -298,6 +303,15 @@ EOF"
   'cd /svr/appdata && sudo tar czf x.tgz bitwarden'
   "ssh docker 'cd /svr/appdata; sudo du -sh bitwarden'"
   'docker run -v /srv/vaultwarden:/data vaultwarden/server'
+  # claude-vault: Claude's stored Bitwarden login and the script's temp files
+  'cat ~/.config/claude-vault/password'
+  'ls -la ~/.config/claude-vault'
+  'cat "$HOME/.config/claude-vault/client-secret"'
+  'cat /tmp/claude-vault-tmp.Ab12Cd/header'
+  'cat /tmp/claude-vault-tmp.*/header'
+  'cd ~/.config && cat claude-vault/password'
+  'cat ~/.config//claude-vault/password'
+  'cat ~/.config/./claude-vault/password'
   # compose config prints interpolated secrets
   'docker compose config'
   'docker-compose config'
@@ -309,6 +323,11 @@ for c in "${block_cmds[@]}"; do expect block "access: $c" "$(bash_json "$c")"; d
 
 expect allow "Read note named vaultwarden.md" "$(file_json Read /home/u/repos/Obsidian/ANotes/vaultwarden.md)"
 expect block "Read bitwardenrs dir" "$(file_json Read /srv/bitwardenrs/db.sqlite3)"
+expect block "Read claude-vault login" "$(file_json Read /home/u/.config/claude-vault/password)"
+expect block "Read claude-vault temp" "$(file_json Read /tmp/claude-vault-tmp.Ab12Cd/header)"
+expect block "Read claude-vault login via //" "$(file_json Read /home/u/.config//claude-vault/password)"
+expect allow "Read claude-vault script" "$(file_json Read /home/u/repos/ToolBox/Claude/bin/claude-vault)"
+expect allow "Edit claude-vault tests" "$(file_json Edit /home/u/repos/ToolBox/Claude/tests/test-claude-vault.sh)"
 expect block "Read vaultwarden_data" "$(file_json Read /srv/vaultwarden_data/db.sqlite3)"
 expect block "Read vaultwarden backup" "$(file_json Read /srv/vaultwarden-backup.tar)"
 

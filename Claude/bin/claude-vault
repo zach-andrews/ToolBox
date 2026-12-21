@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Claude's access to Bitwarden, without showing it a secret.
+#
+#   claude-vault setup                         store Claude's Bitwarden login (the user runs this)
+#   claude-vault status                        log in and list the item names Claude can see
+#   claude-vault ha <METHOD> <path> [file|-]   call the Home Assistant API with the stored token
+#   claude-vault ha-fill <item> <path> [file|-]
+#                                              POST to Home Assistant, replacing the strings
+#                                              "{{username}}" and "{{password}}" in the JSON body
+#                                              with that item's login
+#   claude-vault new <name> [length]           generate a password and save it as a new item
+#   claude-vault put <name>                    save stdin as an item's password (creates or replaces)
+#
+# Claude's Bitwarden account sees only the shared folder below (a collection in
+# the user's free organization). Values only travel to the fixed destination
+# in this script (Home Assistant) or into Bitwarden; they are never printed,
+# and any value used is removed from the output. The guard blocks Claude from
+# the stored login (~/.config/claude-vault) and from running `bw get/unlock`.
+# Adding a destination is a code change the user approves. Bash 3.2+.
+
+set +x   # never trace values, even under `bash -x`
+set -euo pipefail
+
+CFG="$HOME/.config/claude-vault"
+FOLDER="Shared with Claude"
+HA_URL="http://192.168.1.53"
+HA_TOKEN_ITEM="Home Assistant token"
+
+die() { echo "claude-vault: $*" >&2; exit 1; }
+usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+command -v bw >/dev/null 2>&1 || die "bw (Bitwarden CLI) not found"
+command -v jq >/dev/null 2>&1 || die "jq not found"
+
+# Claude's own bw state (login, encrypted cache), apart from any other bw use
+# on this host and under the path the guard blocks.
+export BITWARDENCLI_APPDATA_DIR="$CFG/bw"
+
+TMP=""
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; return 0; }
+trap cleanup EXIT
+tmpdir() { [ -n "$TMP" ] || TMP=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/claude-vault-tmp.XXXXXX"); }
+
+# The user stores Claude's API key and master password; nothing is echoed.
+setup() {
+  local id secret pw
+  [ -t 0 ] || die "run setup yourself in a terminal"
+  read -rs -p "Claude's API key client_id: " id; echo
+  read -rs -p "Claude's API key client_secret: " secret; echo
+  read -rs -p "Claude's master password: " pw; echo
+  [ -n "$id" ] && [ -n "$secret" ] && [ -n "$pw" ] || die "empty value; nothing saved"
+  (umask 077; mkdir -p "$CFG"
+    printf '%s' "$id" >"$CFG/client-id"
+    printf '%s' "$secret" >"$CFG/client-secret"
+    printf '%s' "$pw" >"$CFG/password")
+  chmod 700 "$CFG"
+  echo "saved in $CFG; testing the login"
+  status
+}
+
+# Log in (once) and unlock; exports BW_SESSION for this process only.
+session() {
+  local f
+  for f in client-id client-secret password; do
+    [ -s "$CFG/$f" ] || die "not set up; the user runs: claude-vault setup"
+  done
+  if [ "$(bw status 2>/dev/null | jq -r '.status' 2>/dev/null)" = "unauthenticated" ]; then
+    BW_CLIENTID=$(cat "$CFG/client-id") BW_CLIENTSECRET=$(cat "$CFG/client-secret") \
+      bw login --apikey >/dev/null 2>&1 || die "Bitwarden login failed (check the API key with: claude-vault setup)"
+  fi
+  BW_SESSION=$(bw unlock --passwordfile "$CFG/password" --raw 2>/dev/null) && [ -n "$BW_SESSION" ] ||
+    die "unlock failed (check the master password with: claude-vault setup)"
+  export BW_SESSION
+  bw sync >/dev/null 2>&1 || die "sync failed"
+  COLL=$(bw list collections 2>/dev/null | jq -r --arg n "$FOLDER" '[.[] | select(.name == $n)] | if length == 1 then .[0].id + " " + .[0].organizationId else empty end')
+  [ -n "$COLL" ] || die "shared folder '$FOLDER' not found or not unique; is Claude confirmed in the organization?"
+  COLL_ID=${COLL% *}; ORG_ID=${COLL#* }
+}
+
+# item_json <name>: the one item with exactly that name in the shared folder.
+item_json() {
+  bw list items --collectionid "$COLL_ID" 2>/dev/null |
+    jq -ce --arg n "$1" '[.[] | select(.name == $n)] | if length == 1 then .[0] else error("count \(length)") end' 2>/dev/null ||
+    die "no single item named '$1' in '$FOLDER'"
+}
+
+# The secret of an item: login password, else the notes (for a secure note).
+item_secret() { printf '%s' "$1" | jq -r '.login.password // .notes // empty'; }
+
+# Removes every value given as an argument from stdin, raw and JSON-escaped.
+redact() {
+  local out v e
+  out=$(cat)
+  for v in "$@"; do
+    [ -n "$v" ] || continue
+    e=$(jq -rn --arg v "$v" '$v | @json | .[1:-1]')
+    [ "$e" != "$v" ] && out=${out//"$e"/[REDACTED]}
+    out=${out//"$v"/[REDACTED]}
+  done
+  printf '%s\n' "$out"
+}
+
+PATH_RE='^[A-Za-z0-9/_.?=&%,-]+$'
+check_path() {
+  [[ "$1" =~ $PATH_RE ]] && [[ "$1" != *..* ]] || die "invalid API path: $1"
+}
+
+status() {
+  session
+  echo "logged in; items in '$FOLDER':"
+  bw list items --collectionid "$COLL_ID" 2>/dev/null | jq -r '.[] | "  \(.name)"'
+}
+
+# ha_call <token> <METHOD> <path> [body file] -> response on stdout.
+# The token goes to curl in a config file, never on its command line. -q (first)
+# skips ~/.curlrc, which could turn on tracing; no proxy may see the values.
+ha_call() {
+  local hdr="$TMP/header" body=()
+  printf 'header = "Authorization: Bearer %s"\n' "$1" >"$hdr"
+  [ $# -ge 4 ] && body=(--data-binary "@$4")
+  curl -q --noproxy '*' -sS --max-time 60 -K "$hdr" -H 'Content-Type: application/json' -X "$2" \
+    ${body[@]+"${body[@]}"} -w '\nHTTP %{http_code}\n' "$HA_URL/api/$3"
+}
+
+ha_token() {
+  local item tok
+  item=$(item_json "$HA_TOKEN_ITEM")
+  tok=$(item_secret "$item")
+  [ -n "$tok" ] || die "'$HA_TOKEN_ITEM' has no password or notes"
+  printf '%s' "$tok"
+}
+
+read_body() { # read_body <file|-> -> path of a copy in $TMP
+  local src="${1:--}" dst="$TMP/body"
+  if [ "$src" = "-" ]; then cat >"$dst"; else cat -- "$src" >"$dst"; fi
+  jq -e . "$dst" >/dev/null 2>&1 || die "body is not valid JSON"
+  printf '%s' "$dst"
+}
+
+ha() {
+  local method="$1" path="$2" tok body=()
+  case "$method" in GET | POST | DELETE) ;; *) die "method must be GET, POST or DELETE" ;; esac
+  check_path "$path"
+  tmpdir
+  [ $# -ge 3 ] && body=("$(read_body "$3")")
+  session
+  tok=$(ha_token)
+  ha_call "$tok" "$method" "$path" ${body[@]+"${body[@]}"} | redact "$tok"
+}
+
+ha_fill() {
+  local name="$1" path="$2" body item user pass tok
+  check_path "$path"
+  tmpdir
+  body=$(read_body "${3:--}")
+  session
+  item=$(item_json "$name")
+  user=$(printf '%s' "$item" | jq -r '.login.username // empty')
+  pass=$(printf '%s' "$item" | jq -r '.login.password // empty')
+  [ -n "$pass" ] || die "'$name' has no login password"
+  CV_U="$user" CV_P="$pass" jq '
+    def fill: if . == "{{username}}" then env.CV_U elif . == "{{password}}" then env.CV_P else . end;
+    walk(if type == "string" then fill else . end)' "$body" >"$TMP/filled"
+  tok=$(ha_token)
+  ha_call "$tok" POST "$path" "$TMP/filled" | redact "$tok" "$pass" "$user"
+}
+
+# save_item <name> <password from stdin> [replace]
+save_item() {
+  local name="$1" replace="${2:-}" pw extra item id
+  IFS= read -r pw || [ -n "$pw" ] || die "no value on stdin"
+  [ -n "$pw" ] || die "empty value"
+  ! IFS= read -r extra || die "only single-line values are supported"
+  item=$(bw list items --collectionid "$COLL_ID" 2>/dev/null | jq -c --arg n "$name" '[.[] | select(.name == $n)]')
+  case "$(printf '%s' "$item" | jq 'length')" in
+    0)
+      bw get template item 2>/dev/null |
+        CV_P="$pw" jq -c --arg n "$name" --arg o "$ORG_ID" --arg c "$COLL_ID" \
+          '.type = 1 | .name = $n | .notes = null | .folderId = null | .organizationId = $o
+           | .collectionIds = [$c] | .login = {username: null, password: env.CV_P, uris: []}' |
+        bw encode | bw create item 2>/dev/null | jq -r '"created \(.name) (\(.id))"' || die "could not create '$name'"
+      ;;
+    1)
+      [ "$replace" = replace ] || die "'$name' already exists; use: claude-vault put '$name'"
+      id=$(printf '%s' "$item" | jq -r '.[0].id')
+      printf '%s' "$item" | CV_P="$pw" jq -c '.[0] | .login.password = env.CV_P' |
+        bw encode | bw edit item "$id" 2>/dev/null | jq -r '"updated \(.name) (\(.id))"' || die "could not update '$name'"
+      ;;
+    *) die "more than one item named '$name'" ;;
+  esac
+}
+
+new_item() {
+  local len="${2:-32}"
+  [[ "$len" =~ ^[0-9]+$ ]] && [ "$len" -ge 12 ] && [ "$len" -le 128 ] || die "length must be 12-128"
+  session
+  bw generate -ulns --length "$len" 2>/dev/null | save_item "$1"
+}
+
+case "${1:-}" in
+  setup) [ $# -eq 1 ] || usage; setup ;;
+  status) [ $# -eq 1 ] || usage; status ;;
+  ha) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha "$@" ;;
+  ha-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_fill "$@" ;;
+  new) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; new_item "$@" ;;
+  put) [ $# -eq 2 ] || usage; session; save_item "$2" replace ;;
+  *) usage ;;
+esac

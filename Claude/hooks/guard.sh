@@ -22,11 +22,12 @@ tool=$(printf '%s' "$input" | jq -er '.tool_name' 2>/dev/null) \
   || block "could not parse hook input"
 
 # Secret locations, matched against file paths given to file tools.
-PATH_SECRET_RE='(\.credentials\.json$|(^|/)\.ssh(/|$)|(^|/)\.env(\.[^/]*)?$|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.netrc$|(^|/)\.gnupg(/|$)|(^|/)bitwarden( cli)?(/|$)|(^|/)(vaultwarden|bitwardenrs)([_-][^/]*)?(/|$)|vw-data)'
+PATH_SECRET_RE='(\.credentials\.json$|(^|/)\.ssh(/|$)|(^|/)\.env(\.[^/]*)?$|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.aws/credentials$|(^|/)\.netrc$|(^|/)\.gnupg(/|$)|(^|/)bitwarden( cli)?(/|$)|(^|/)(vaultwarden|bitwardenrs)([_-][^/]*)?(/|$)|vw-data|(^|/)\.config/+(\./+)*claude-vault(/|$)|(^|/)claude-vault-tmp\.)'
 
 # Secret locations, matched against shell command text. (bitwarden/ is the
-# Vaultwarden data directory in home-lab.)
-CMD_SECRET_RE='(\.credentials\.json|(^|[/[:space:]~"'"'"'=<>(`])\.ssh(/|[[:space:]"'"'"';|&)<>`\]|$)|(^|[/[:space:]"'"'"'=<>(`])\.env(\.[A-Za-z0-9_-]+)?([[:space:];|&)<>`"'"'"'\]|$)|\.pem([^A-Za-z0-9_]|$)|id_(rsa|ed25519|ecdsa|dsa)([^.A-Za-z0-9_]|$)|\.aws/credentials|(^|[/[:space:]~])\.netrc|\.gnupg(/|[[:space:]]|$)|\.config/bitwarden|application support/bitwarden|(^|[/[:space:]~"'"'"'=])bitwarden/|/bitwarden([[:space:]"'"'"';|&):*`]|$))'
+# Vaultwarden data directory in home-lab. .config/claude-vault holds Claude's
+# Bitwarden login, and claude-vault-tmp.XXXXXX is that script's temp directory.)
+CMD_SECRET_RE='(\.credentials\.json|(^|[/[:space:]~"'"'"'=<>(`])\.ssh(/|[[:space:]"'"'"';|&)<>`\]|$)|(^|[/[:space:]"'"'"'=<>(`])\.env(\.[A-Za-z0-9_-]+)?([[:space:];|&)<>`"'"'"'\]|$)|\.pem([^A-Za-z0-9_]|$)|id_(rsa|ed25519|ecdsa|dsa)([^.A-Za-z0-9_]|$)|\.aws/credentials|(^|[/[:space:]~])\.netrc|\.gnupg(/|[[:space:]]|$)|\.config/bitwarden|application support/bitwarden|(^|[/[:space:]~"'"'"'=])bitwarden/|/bitwarden([[:space:]"'"'"';|&):*`]|$)|\.config/claude-vault|(^|[/[:space:]~"'"'"'=])claude-vault/|claude-vault-tmp)'
 
 # Vaultwarden data and container (bitwardenrs is the container name in
 # home-lab). Naming the service is allowed (grep, curl, docker ps, logs,
