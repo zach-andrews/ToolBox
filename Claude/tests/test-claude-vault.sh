@@ -35,7 +35,7 @@ case "$1 ${2:-}" in
   "login "*) [ -n "${BW_CLIENTID:-}" ] && [ -n "${BW_CLIENTSECRET:-}" ] && echo locked >"$FAKE/state" && echo "login ok" ;;
   "unlock "*) echo "SESSION-KEY" ;;
   "sync "*) echo "Syncing complete." ;;
-  "list collections") echo '[{"id":"c1","organizationId":"o1","name":"Shared with Claude"},{"id":"c2","organizationId":"o1","name":"Other"}]' ;;
+  "list collections") echo '[{"id":"c1","organizationId":"o1","name":"Home Lab"},{"id":"c2","organizationId":"o1","name":"Other"}]' ;;
   "list items") [ "$4" = c1 ] && cat "$FAKE/items.json" || echo '[]' ;;
   "generate "*) printf '%s' "$GEN_VALUE" ;;
   "get template") echo '{"type":1,"name":"","notes":"x","login":null,"folderId":null,"organizationId":null,"collectionIds":null}' ;;

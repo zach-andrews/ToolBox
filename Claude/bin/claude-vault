@@ -22,7 +22,7 @@ set +x   # never trace values, even under `bash -x`
 set -euo pipefail
 
 CFG="$HOME/.config/claude-vault"
-FOLDER="Shared with Claude"
+FOLDER="Home Lab"
 HA_URL="http://192.168.1.53"
 HA_TOKEN_ITEM="Home Assistant token"
 
@@ -72,7 +72,14 @@ session() {
   export BW_SESSION
   bw sync >/dev/null 2>&1 || die "sync failed"
   COLL=$(bw list collections 2>/dev/null | jq -r --arg n "$FOLDER" '[.[] | select(.name == $n)] | if length == 1 then .[0].id + " " + .[0].organizationId else empty end')
-  [ -n "$COLL" ] || die "shared folder '$FOLDER' not found or not unique; is Claude confirmed in the organization?"
+  if [ -z "$COLL" ]; then
+    # Names and membership status only (no secrets), to tell why.
+    echo "claude-vault: organizations Claude belongs to:" >&2
+    bw list organizations 2>/dev/null | jq -r '.[] | "  \(.name) (status \(.status): 0 invited, 1 accepted, 2 confirmed)"' >&2
+    echo "claude-vault: shared folders Claude can see:" >&2
+    bw list collections 2>/dev/null | jq -r '.[] | "  \(.name)"' >&2
+    die "shared folder '$FOLDER' not found or not unique; is Claude confirmed in the organization?"
+  fi
   COLL_ID=${COLL% *}; ORG_ID=${COLL#* }
 }
 
