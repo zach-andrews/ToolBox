@@ -8,6 +8,12 @@
 #                                              POST to Home Assistant, replacing the strings
 #                                              "{{username}}" and "{{password}}" in the JSON body
 #                                              with that item's login
+#   claude-vault ha-ws <type> [file|-]         send one Home Assistant WebSocket command (JSON
+#                                              fields from the file are added to {"type": <type>})
+#   claude-vault ha-ws-fill <item> <type> [file|-]
+#                                              the same, with "{{username}}"/"{{password}}" filled in
+#   claude-vault docker-env <item> <KEY>       write the item's password as KEY to the home-lab
+#                                              .env on the Docker VM (for docker compose)
 #   claude-vault new <name> [length]           generate a password and save it as a new item
 #   claude-vault put <name>                    save stdin as an item's password (creates or replaces)
 #
@@ -16,18 +22,21 @@
 # in this script (Home Assistant) or into Bitwarden; they are never printed,
 # and any value used is removed from the output. The guard blocks Claude from
 # the stored login (~/.config/claude-vault) and from running `bw get/unlock`.
-# Adding a destination is a code change the user approves. Bash 3.2+.
+# Adding a destination is a code change the user approves. Bash 3.2+; ha-ws
+# also needs python3 (standard library only).
 
 set +x   # never trace values, even under `bash -x`
 set -euo pipefail
 
 CFG="$HOME/.config/claude-vault"
 FOLDER="Home Lab"
-HA_URL="http://192.168.1.53"
+HA_HOST="192.168.1.53"
+HA_PORT=80
+HA_URL="http://$HA_HOST"
 HA_TOKEN_ITEM="Home Assistant token"
 
 die() { echo "claude-vault: $*" >&2; exit 1; }
-usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 command -v bw >/dev/null 2>&1 || die "bw (Bitwarden CLI) not found"
 command -v jq >/dev/null 2>&1 || die "jq not found"
 
@@ -157,22 +166,131 @@ ha() {
   ha_call "$tok" "$method" "$path" ${body[@]+"${body[@]}"} | redact "$tok"
 }
 
+# fill_body <item> <body file>: writes $TMP/filled with the strings
+# "{{username}}" and "{{password}}" replaced; sets FILL_USER and FILL_PASS
+# (for redaction). Needs a session.
+fill_body() {
+  local item
+  item=$(item_json "$1")
+  FILL_USER=$(printf '%s' "$item" | jq -r '.login.username // empty')
+  FILL_PASS=$(printf '%s' "$item" | jq -r '.login.password // empty')
+  [ -n "$FILL_PASS" ] || die "'$1' has no login password"
+  CV_U="$FILL_USER" CV_P="$FILL_PASS" jq '
+    def fill: if . == "{{username}}" then env.CV_U elif . == "{{password}}" then env.CV_P else . end;
+    walk(if type == "string" then fill else . end)' "$2" >"$TMP/filled"
+}
+
 ha_fill() {
-  local name="$1" path="$2" body item user pass tok
+  local name="$1" path="$2" body tok
   check_path "$path"
   tmpdir
   body=$(read_body "${3:--}")
   session
-  item=$(item_json "$name")
-  user=$(printf '%s' "$item" | jq -r '.login.username // empty')
-  pass=$(printf '%s' "$item" | jq -r '.login.password // empty')
-  [ -n "$pass" ] || die "'$name' has no login password"
-  CV_U="$user" CV_P="$pass" jq '
-    def fill: if . == "{{username}}" then env.CV_U elif . == "{{password}}" then env.CV_P else . end;
-    walk(if type == "string" then fill else . end)' "$body" >"$TMP/filled"
+  fill_body "$name" "$body"
   tok=$(ha_token)
-  ha_call "$tok" POST "$path" "$TMP/filled" | redact "$tok" "$pass" "$user"
+  ha_call "$tok" POST "$path" "$TMP/filled" | redact "$tok" "$FILL_PASS" "$FILL_USER"
 }
+
+# Minimal WebSocket client (RFC 6455, standard library only): reads the token
+# (first line) and the command JSON (rest) from stdin, authenticates, sends the
+# command with id 1 and prints its result. Exit 1 if the command failed.
+WS_PY='
+import base64, json, os, socket, struct, sys
+host, port = sys.argv[1], int(sys.argv[2])
+token = sys.stdin.readline().strip()
+cmd = json.loads(sys.stdin.read())
+s = socket.create_connection((host, port), timeout=120)
+key = base64.b64encode(os.urandom(16)).decode()
+s.sendall(("GET /api/websocket HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n"
+           "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+           % (host, key)).encode())
+head = b""
+while b"\r\n\r\n" not in head:
+    c = s.recv(1)
+    if not c: sys.exit("ha-ws: connection closed during handshake")
+    head += c
+if b" 101 " not in head.split(b"\r\n")[0]: sys.exit("ha-ws: no WebSocket upgrade")
+def recvn(n):
+    b = b""
+    while len(b) < n:
+        c = s.recv(n - len(b))
+        if not c: sys.exit("ha-ws: connection closed")
+        b += c
+    return b
+def send(op, data):
+    mask = os.urandom(4)
+    n = len(data)
+    h = bytes([0x80 | op])
+    if n < 126: h += bytes([0x80 | n])
+    elif n < 65536: h += bytes([0x80 | 126]) + struct.pack("!H", n)
+    else: h += bytes([0x80 | 127]) + struct.pack("!Q", n)
+    s.sendall(h + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+def recv():
+    msg = b""
+    while True:
+        b0, b1 = recvn(2)
+        n = b1 & 0x7F
+        if n == 126: n = struct.unpack("!H", recvn(2))[0]
+        elif n == 127: n = struct.unpack("!Q", recvn(8))[0]
+        mask = recvn(4) if b1 & 0x80 else None
+        data = recvn(n)
+        if mask: data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        op = b0 & 0x0F
+        if op == 0x9: send(0xA, data); continue
+        if op == 0x8: sys.exit("ha-ws: server closed the connection")
+        if op == 0xA: continue
+        msg += data
+        if b0 & 0x80: return json.loads(msg)
+if recv().get("type") != "auth_required": sys.exit("ha-ws: unexpected greeting")
+send(0x1, json.dumps({"type": "auth", "access_token": token}).encode())
+if recv().get("type") != "auth_ok": sys.exit("ha-ws: authentication failed")
+cmd["id"] = 1
+send(0x1, json.dumps(cmd).encode())
+while True:
+    m = recv()
+    if m.get("id") == 1 and m.get("type") == "result":
+        print(json.dumps(m.get("result") if m.get("success") else m.get("error"), indent=1))
+        sys.exit(0 if m.get("success") else 1)
+'
+
+# ha_ws <item or ""> <type> [body file|-]
+ha_ws() {
+  local fill="$1" type="$2" body tok
+  FILL_USER="" FILL_PASS=""
+  [[ "$type" =~ ^[a-z_]+(/[a-z_]+)*$ ]] || die "invalid WebSocket command type: $type"
+  command -v python3 >/dev/null 2>&1 || die "python3 not found (needed for ha-ws)"
+  tmpdir
+  if [ $# -ge 3 ]; then body=$(read_body "$3"); else printf '{}' >"$TMP/body"; body="$TMP/body"; fi
+  jq -e 'type == "object" and (has("id") or has("type") | not)' "$body" >/dev/null ||
+    die "body must be a JSON object without \"id\" or \"type\""
+  session
+  if [ -n "$fill" ]; then fill_body "$fill" "$body"; body="$TMP/filled"; fi
+  jq -c --arg t "$type" '. + {type: $t}' "$body" >"$TMP/cmd"
+  tok=$(ha_token)
+  { printf '%s\n' "$tok"; cat "$TMP/cmd"; } | python3 -I -c "$WS_PY" "$HA_HOST" "$HA_PORT" 2>&1 |
+    redact "$tok" "$FILL_PASS" "$FILL_USER"
+}
+
+# docker_env <item> <KEY>: set KEY='<password>' in the home-lab .env on the
+# Docker VM (root-owned; zach has sudo there). The value travels over stdin
+# only; other lines are kept. Single quotes keep compose from expanding it.
+DOCKER_SSH="zach@docker"
+DOCKER_ENV="/svr/appdata/home-lab/.env"
+docker_env() {
+  local name="$1" key="$2" item pw
+  [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "invalid variable name: $key"
+  session
+  item=$(item_json "$name")
+  pw=$(printf '%s' "$item" | jq -r '.login.password // empty')
+  [ -n "$pw" ] || die "'$name' has no login password"
+  case "$pw" in *"'"* | *$'\n'* | *$'\r'*) die "'$name' contains a quote or line break; not usable in .env" ;; esac
+  printf '%s\n' "$pw" | ssh -o BatchMode=yes "$DOCKER_SSH" \
+    "sudo sh -c $(printf '%q' "$ENV_SH") sh $(printf '%q' "$DOCKER_ENV") $(printf '%q' "$key")" ||
+    die "$key not saved"
+  echo "$key saved in $DOCKER_ENV on the Docker VM"
+}
+# Runs on the Docker VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
+ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
 
 # save_item <name> <password from stdin> [replace]
 save_item() {
@@ -211,6 +329,9 @@ case "${1:-}" in
   status) [ $# -eq 1 ] || usage; status ;;
   ha) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha "$@" ;;
   ha-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_fill "$@" ;;
+  ha-ws) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; ha_ws "" "$@" ;;
+  ha-ws-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_ws "$@" ;;
+  docker-env) [ $# -eq 3 ] || usage; docker_env "$2" "$3" ;;
   new) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; new_item "$@" ;;
   put) [ $# -eq 2 ] || usage; session; save_item "$2" replace ;;
   *) usage ;;

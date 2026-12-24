@@ -136,6 +136,54 @@ check "put without a value fails" '[ $rc -ne 0 ]'
 out=$(printf 'line1\nline2\n' | bash "$VAULT" put "Multi" 2>&1); rc=$?
 check "put rejects multi-line values" '[ $rc -ne 0 ] && grep -q "single-line" <<<"$out"'
 
+# --- ha-ws / ha-ws-fill (fake python3 echoes its stdin back: worst case for redaction) ---
+cat >"$FAKE/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE/py-args"
+cat | tee "$FAKE/py-stdin"
+EOF
+chmod +x "$FAKE/bin/python3"
+out=$(printf '{"endpoint":"/addons/x/info","method":"get"}' | bash "$VAULT" ha-ws supervisor/api - 2>&1); rc=$?
+check "ha-ws succeeds" '[ $rc -eq 0 ]'
+check "ha-ws gives the token as the first stdin line" '[ "$(head -n 1 "$FAKE/py-stdin")" = "$TOKEN" ]'
+check "ha-ws adds the type" 'tail -n +2 "$FAKE/py-stdin" | jq -e ".type == \"supervisor/api\" and .endpoint == \"/addons/x/info\"" >/dev/null'
+check "ha-ws: token not in python3 arguments" '! grep -q "$TOKEN" "$FAKE/py-args" && grep -qx "192.168.1.53" "$FAKE/py-args"'
+check "ha-ws output is redacted" 'no_secret "$out"'
+jq -c --arg p "$PASS" 'map(if .name == "Enphase" then .login.password = $p else . end)' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+out=$(printf '{"data":{"u":"{{username}}","p":"{{password}}"}}' | bash "$VAULT" ha-ws-fill Enphase supervisor/api - 2>&1); rc=$?
+check "ha-ws-fill fills the login" '[ $rc -eq 0 ] && tail -n +2 "$FAKE/py-stdin" | jq -e --arg u "$USER_NAME" --arg p "$PASS" ".data.u == \$u and .data.p == \$p" >/dev/null'
+check "ha-ws-fill output is redacted" 'no_secret "$out"'
+for t in 'Supervisor/api' 'a b' '../x' 'x/'; do
+  out=$(bash "$VAULT" ha-ws "$t" 2>&1); rc=$?
+  check "ha-ws rejects type: $t" '[ $rc -ne 0 ]'
+done
+out=$(printf '{"type":"other"}' | bash "$VAULT" ha-ws auth/current_user - 2>&1); rc=$?
+check "ha-ws rejects a type in the body" '[ $rc -ne 0 ]'
+
+# --- docker-env (fake ssh runs the remote command locally against a test file) ---
+printf 'A=1\nFRIGATE_MQTT_PASSWORD=old\nB=2\n' >"$FAKE/env"
+chmod 600 "$FAKE/env"
+cat >"$FAKE/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do cmd="$a"; done
+printf '%s\n' "$@" >"$FAKE/ssh-args"
+cmd=${cmd//\/svr\/appdata\/home-lab\/.env/$FAKE\/env}
+bash -c "sudo() { \"\$@\"; }; $cmd"
+EOF
+chmod +x "$FAKE/bin/ssh"
+jq -c 'map(if .name == "Enphase" then .login.password = "p@ss-SECRET!$x" else . end)' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+out=$(bash "$VAULT" docker-env Enphase FRIGATE_MQTT_PASSWORD 2>&1); rc=$?
+check "docker-env succeeds" '[ $rc -eq 0 ] && grep -q "saved" <<<"$out"'
+check "docker-env prints no value" 'no_secret "$out"'
+check "docker-env: value not on the ssh command line" '! grep -q "SECRET" "$FAKE/ssh-args"'
+check "docker-env replaces the key, keeps the rest" '[ "$(cat "$FAKE/env")" = "$(printf "A=1\nB=2\nFRIGATE_MQTT_PASSWORD='"'"'p@ss-SECRET!\$x'"'"'")" ]'
+check "docker-env keeps the file mode" '[ "$(stat -c %a "$FAKE/env")" = 600 ]'
+out=$(bash "$VAULT" docker-env Enphase lower_case 2>&1); rc=$?
+check "docker-env rejects a bad key" '[ $rc -ne 0 ]'
+jq -c "map(if .name == \"Enphase\" then .login.password = \"it's\" else . end)" "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+out=$(bash "$VAULT" docker-env Enphase X 2>&1); rc=$?
+check "docker-env rejects a value with a quote" '[ $rc -ne 0 ] && grep -q "quote" <<<"$out"'
+
 # --- usage, setup needs a terminal ---
 out=$(bash "$VAULT" 2>&1); rc=$?
 check "no arguments shows usage" '[ $rc -ne 0 ] && grep -q "claude-vault setup" <<<"$out"'
