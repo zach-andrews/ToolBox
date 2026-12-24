@@ -14,12 +14,14 @@
 #                                              the same, with "{{username}}"/"{{password}}" filled in
 #   claude-vault docker-env <item> <KEY>       write the item's password as KEY to the home-lab
 #                                              .env on the Docker VM (for docker compose)
+#   claude-vault router-devices                list the router's DHCP pool, reservations and devices
+#   claude-vault router-reserve <MAC> <IP>     add one DHCP reservation on the router (never deletes)
 #   claude-vault new <name> [length]           generate a password and save it as a new item
 #   claude-vault put <name>                    save stdin as an item's password (creates or replaces)
 #
 # Claude's Bitwarden account sees only the shared folder below (a collection in
 # the user's free organization). Values only travel to the fixed destination
-# in this script (Home Assistant) or into Bitwarden; they are never printed,
+# in this script (Home Assistant, the Docker VM .env, the router login) or into Bitwarden; they are never printed,
 # and any value used is removed from the output. The guard blocks Claude from
 # the stored login (~/.config/claude-vault) and from running `bw get/unlock`.
 # Adding a destination is a code change the user approves. Bash 3.2+; ha-ws
@@ -36,7 +38,7 @@ HA_URL="http://$HA_HOST"
 HA_TOKEN_ITEM="Home Assistant token"
 
 die() { echo "claude-vault: $*" >&2; exit 1; }
-usage() { sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 command -v bw >/dev/null 2>&1 || die "bw (Bitwarden CLI) not found"
 command -v jq >/dev/null 2>&1 || die "jq not found"
 
@@ -300,6 +302,97 @@ docker_env() {
 # Runs on the Docker VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
 ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT HUP INT TERM; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
 
+# --- Router (CenturyLink C4000 series at 192.168.1.1) -------------------------
+# Only two things are allowed: read devices and DHCP reservations, and add a
+# reservation. The web app's own API (/cgi/cgi_get, cgi_set, cgi_action) is
+# used with a session cookie; the login item is "Router admin". The router
+# has a self-signed certificate, hence -k (LAN only).
+ROUTER="https://192.168.1.1"
+ROUTER_ITEM="Router admin"
+
+rcurl() { # rcurl <curl args...>: a request with the session cookie jar
+  curl -q --noproxy '*' -sS -k --max-time 30 -b "$TMP/jar" -c "$TMP/jar" \
+    -H 'X-Requested-With: XMLHttpRequest' -H "Origin: $ROUTER" -H "Referer: $ROUTER/login.html" "$@"
+}
+
+router_login() {
+  local item user pass code
+  tmpdir
+  session
+  item=$(item_json "$ROUTER_ITEM")
+  user=$(printf '%s' "$item" | jq -r '.login.username // "admin"')
+  [ -n "$user" ] || user=admin
+  pass=$(printf '%s' "$item" | jq -r '.login.password // empty')
+  [ -n "$pass" ] || die "'$ROUTER_ITEM' has no password"
+  # Same body as the web app: raw, not URL-encoded. The password goes in a file.
+  printf 'username=%s&password=%s' "$user" "$pass" >"$TMP/login"
+  ROUTER_SECRETS=("$pass")
+  code=$(rcurl -o /dev/null -w '%{http_code}' -H 'Content-Type: text/plain;charset=UTF-8' \
+    --data-binary "@$TMP/login" "$ROUTER/cgi/cgi_action") || die "router not reachable"
+  rm -f "$TMP/login"
+  [ "$code" = 200 ] || die "router login failed (HTTP $code; username in '$ROUTER_ITEM' is 'admin': $([ "$user" = admin ] && echo yes || echo no))"
+  ROUTER_IN=1
+  trap 'router_logout; cleanup' EXIT
+}
+
+router_logout() { [ -n "${ROUTER_IN:-}" ] && rcurl -o /dev/null "$ROUTER/cgi/cgi_action?Action=Logout" || true; }
+
+router_get() { # router_get <query>: GET /cgi/cgi_get?<query>
+  rcurl "$ROUTER/cgi/cgi_get?$1" | redact "${ROUTER_SECRETS[@]}"
+}
+
+# Turn a cgi_get answer into "one object per line" with the given params.
+router_table() { # router_table <param...>
+  local f; f=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
+  jq -r --argjson f "$f" '.Objects[]? | (.Param | map({(.ParamName): .ParamValue}) | add) as $p
+    | [$f[] | ($p[.] // "-")] | join("\t")'
+}
+
+router_devices() {
+  router_login
+  echo "== DHCP pool"
+  router_get 'Object=Device.DHCPv4.Server.Pool.1.&MinAddress=&MaxAddress=&LeaseTime=' |
+    router_table MinAddress MaxAddress LeaseTime
+  echo "== Reservations (IP, MAC, enabled, name)"
+  router_get 'Object=Device.DHCPv4.Server.Pool.1.StaticAddress' |
+    router_table Yiaddr Chaddr Enable X_AXON_HostName | sort -t. -k4 -n
+  echo "== Devices (IP, MAC, active, name)"
+  router_get 'Object=Device.Hosts.Host&PhysAddress=&Active=&HostName=&IPAddress=' |
+    router_table IPAddress PhysAddress Active HostName | sort -t. -k4 -n
+}
+
+# router_reserve <MAC> <IP>: add one DHCP reservation, the way the web app
+# does (StaticAddress Operation=Add). Refuses if the IP or MAC is already
+# reserved, or if reservations are switched off. Never deletes anything.
+router_reserve() {
+  local mac ip raw res pool code
+  local mac_re='^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
+  local ip_re='^192\.168\.1\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$'
+  mac=$(printf '%s' "$1" | tr 'A-F' 'a-f'); ip=$2
+  # Whole-string matches: a newline must not let extra parameters through.
+  [[ $mac =~ $mac_re ]] || die "bad MAC: $1"
+  [[ $ip =~ $ip_re ]] || die "IP must be in 192.168.1.2-254: $ip"
+  router_login
+  pool=$(router_get 'Object=Device.DHCPv4.Server.Pool.1.&X_AXON_EnableReservation=' |
+    router_table X_AXON_EnableReservation)
+  case "$pool" in 1|true) ;; *) die "DHCP reservations are switched off on the router (${pool:-no answer})" ;; esac
+  raw=$(router_get 'Object=Device.DHCPv4.Server.Pool.1.StaticAddress')
+  printf '%s' "$raw" | jq -e 'type == "object"' >/dev/null 2>&1 || die "could not read the existing reservations"
+  res=$(printf '%s' "$raw" | router_table Yiaddr Chaddr | tr 'A-F' 'a-f')
+  ! printf '%s\n' "$res" | awk -F'\t' -v ip="$ip" '$1==ip{f=1} END{exit !f}' ||
+    die "$ip is already reserved: $(printf '%s\n' "$res" | awk -F'\t' -v ip="$ip" '$1==ip' | tr '\t\n' '  ')"
+  ! printf '%s\n' "$res" | awk -F'\t' -v m="$mac" '$2==m{f=1} END{exit !f}' ||
+    die "$mac already has a reservation: $(printf '%s\n' "$res" | awk -F'\t' -v m="$mac" '$2==m' | tr '\t\n' '  ')"
+  code=$(rcurl -o "$TMP/out" -w '%{http_code}' -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data-binary "Object=Device.DHCPv4.Server.Pool.1.StaticAddress&Operation=Add&Enable=true&Yiaddr=$ip&Chaddr=$mac" \
+    "$ROUTER/cgi/cgi_set") || die "router not reachable"
+  [ "$code" = 200 ] || { redact "${ROUTER_SECRETS[@]}" <"$TMP/out" >&2; die "router refused (HTTP $code)"; }
+  router_get 'Object=Device.DHCPv4.Server.Pool.1.StaticAddress' | router_table Yiaddr Chaddr | tr 'A-F' 'a-f' |
+    awk -F'\t' -v ip="$ip" -v m="$mac" '$1==ip && $2==m{f=1} END{exit !f}' ||
+    die "the router answered OK, but the reservation is not in its list"
+  echo "reserved $ip for $mac"
+}
+
 # save_item <name> <password from stdin> [replace]
 save_item() {
   local name="$1" replace="${2:-}" pw extra item id
@@ -340,6 +433,8 @@ case "${1:-}" in
   ha-ws) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; ha_ws "" "$@" ;;
   ha-ws-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_ws "$@" ;;
   docker-env) [ $# -eq 3 ] || usage; docker_env "$2" "$3" ;;
+  router-devices) [ $# -eq 1 ] || usage; router_devices ;;
+  router-reserve) [ $# -eq 3 ] || usage; router_reserve "$2" "$3" ;;
   new) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; new_item "$@" ;;
   put) [ $# -eq 2 ] || usage; session; save_item "$2" replace ;;
   *) usage ;;

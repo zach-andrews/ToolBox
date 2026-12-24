@@ -20,10 +20,12 @@ TOKEN="tok-SECRET-123"
 PASS="pw-SECRET-456"
 USER_NAME="user-SECRET@example.com"
 GEN="gen-SECRET-789abcdefghijklmnopq"
+RPASS="rt-SECRET-&+x"
 
 cat >"$FAKE/items.json" <<EOF
 [{"id":"i1","name":"Home Assistant token","organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":null,"password":"$TOKEN"}},
- {"id":"i2","name":"Enphase","organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":"$USER_NAME","password":"$PASS"}}]
+ {"id":"i2","name":"Enphase","organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":"$USER_NAME","password":"$PASS"}},
+ {"id":"i3","name":"Router admin","organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":"admin","password":"$RPASS"}}]
 EOF
 echo unauthenticated >"$FAKE/state"
 
@@ -48,12 +50,38 @@ EOF
 cat >"$FAKE/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE/curl-args"
+printf '%s\n' "$@" >>"$FAKE/curl-args-all"
 prev=""
 for a in "$@"; do
   [ "$prev" = -K ] && cp "$a" "$FAKE/curl-config"
   case "$a" in @*) cp "${a#@}" "$FAKE/curl-body" ;; esac
+  [ "$prev" = --data-binary ] && case "$a" in @*) ;; *) printf '%s' "$a" >"$FAKE/curl-data" ;; esac
   prev="$a"
 done
+# Fake router (https://192.168.1.1): login, cgi_get, cgi_set, logout.
+url=""; o=""; w=""; prev=""
+for a in "$@"; do
+  case "$prev" in -o) o="$a" ;; -w) w="$a" ;; esac
+  case "$a" in http*) echo "$a" >>"$FAKE/url-log" ;; esac
+  case "$a" in https://192.168.1.1/*) url="$a" ;; esac
+  prev="$a"
+done
+if [ -n "$url" ]; then
+  code=200; body=""
+  case "$url" in
+    */cgi/cgi_action) [ "$(cat "$FAKE/curl-body")" = "username=admin&password=$ROUTER_PW" ] || code=444 ;;
+    */cgi/cgi_action\?Action=Logout) echo logout >>"$FAKE/router-log" ;;
+    *StaticAddress) body=$(awk -F'\t' '{printf "%s{\"Param\":[{\"ParamName\":\"Yiaddr\",\"ParamValue\":\"%s\"},{\"ParamName\":\"Chaddr\",\"ParamValue\":\"%s\"}]}", (NR>1?",":""), $1, $2}' "$FAKE/res"); body="{\"Objects\":[$body]}" ;;
+    *Device.Hosts.Host*) body="{\"Objects\":[{\"Param\":[{\"ParamName\":\"IPAddress\",\"ParamValue\":\"192.168.1.9\"},{\"ParamName\":\"HostName\",\"ParamValue\":\"$ROUTER_PW\"}]}]}" ;;
+    *Pool.1.*) body="{\"Objects\":[{\"Param\":[{\"ParamName\":\"X_AXON_EnableReservation\",\"ParamValue\":\"$(cat "$FAKE/res-on")\"},{\"ParamName\":\"MinAddress\",\"ParamValue\":\"192.168.1.2\"}]}]}" ;;
+    */cgi/cgi_set) cp "$FAKE/curl-data" "$FAKE/set-body"
+      ip=$(sed -n 's/.*Yiaddr=\([^&]*\).*/\1/p' "$FAKE/set-body"); mac=$(sed -n 's/.*Chaddr=\([^&]*\).*/\1/p' "$FAKE/set-body")
+      [ -f "$FAKE/set-noop" ] || printf '%s\t%s\n' "$ip" "$mac" >>"$FAKE/res" ;;
+  esac
+  if [ -n "$o" ]; then printf '%s' "$body" >"$o"; else printf '%s' "$body"; fi
+  [ -n "$w" ] && printf '%s' "$code"
+  exit 0
+fi
 # A hostile response that echoes everything back, to test redaction.
 echo "config: $(cat "$FAKE/curl-config")"
 [ -f "$FAKE/curl-body" ] && echo "body: $(cat "$FAKE/curl-body")"
@@ -187,6 +215,49 @@ check "docker-env rejects a bad key" '[ $rc -ne 0 ]'
 jq -c "map(if .name == \"Enphase\" then .login.password = \"it's\" else . end)" "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
 out=$(bash "$VAULT" docker-env Enphase X 2>&1); rc=$?
 check "docker-env rejects a value with a quote" '[ $rc -ne 0 ] && grep -q "quote" <<<"$out"'
+
+# --- router ---
+export ROUTER_PW="$RPASS"
+printf '192.168.1.13\t00:17:88:69:96:A4\n' >"$FAKE/res"; echo 1 >"$FAKE/res-on"
+rm -f "$FAKE/router-log" "$FAKE/url-log" "$FAKE/curl-args-all"
+out=$(bash "$VAULT" router-devices 2>&1); rc=$?
+check "router-devices succeeds" '[ $rc -eq 0 ] && grep -q "00:17:88:69:96:A4" <<<"$out"'
+check "router-devices output is redacted" 'no_secret "$out" && grep -q "\[REDACTED\]" <<<"$out"'
+check "router password not on any curl command line" '[ -s "$FAKE/curl-args-all" ] && ! grep -qF "$RPASS" "$FAKE/curl-args-all"'
+check "router logs out" 'grep -q logout "$FAKE/router-log"'
+check "router only talks to 192.168.1.1" '[ -s "$FAKE/url-log" ] && ! grep -qv "^https://192.168.1.1/" "$FAKE/url-log"'
+out=$(bash "$VAULT" router-reserve BC:24:11:7B:8E:F0 192.168.1.53 2>&1); rc=$?
+check "router-reserve adds a reservation" '[ $rc -eq 0 ] && grep -qx "192.168.1.53	bc:24:11:7b:8e:f0" "$FAKE/res"'
+check "router-reserve sends only the Add" '[ "$(cat "$FAKE/set-body")" = "Object=Device.DHCPv4.Server.Pool.1.StaticAddress&Operation=Add&Enable=true&Yiaddr=192.168.1.53&Chaddr=bc:24:11:7b:8e:f0" ]'
+n=$(wc -l <"$FAKE/res")
+out=$(bash "$VAULT" router-reserve aa:bb:cc:dd:ee:ff 192.168.1.13 2>&1); rc=$?
+check "router-reserve refuses a taken IP" '[ $rc -ne 0 ] && grep -q "already reserved" <<<"$out" && [ "$(wc -l <"$FAKE/res")" = "$n" ]'
+rm -f "$FAKE/router-log"
+out=$(bash "$VAULT" router-reserve 00:17:88:69:96:a4 192.168.1.60 2>&1); rc=$?
+check "router-reserve refuses a taken MAC (router lists it uppercase)" '[ $rc -ne 0 ] && grep -q "already has" <<<"$out" && [ "$(wc -l <"$FAKE/res")" = "$n" ]'
+check "router logs out after a refusal" 'grep -q logout "$FAKE/router-log"'
+nl=$'\n'
+for bad in "zz|192.168.1.60" "aa:bb:cc:dd:ee:ff|10.0.0.5" "aa:bb:cc:dd:ee:ff|192.168.1.1" "aa:bb:cc:dd:ee:ff|192.168.1.60&Operation=Del" "aa:bb:cc:dd:ee:ff&x=1|192.168.1.60" \
+  "aa:bb:cc:dd:ee:ff${nl}&Operation=Del|192.168.1.60" "aa:bb:cc:dd:ee:ff|192.168.1.60${nl}&Object=Device.X&Operation=Del"; do
+  rm -f "$FAKE/set-body"
+  out=$(bash "$VAULT" router-reserve "${bad%%|*}" "${bad#*|}" 2>&1); rc=$?
+  check "router-reserve rejects bad input: ${bad//$nl/\\n}" '[ $rc -ne 0 ] && [ ! -f "$FAKE/set-body" ] && [ "$(wc -l <"$FAKE/res")" = "$n" ]'
+done
+echo 0 >"$FAKE/res-on"; rm -f "$FAKE/router-log"
+out=$(bash "$VAULT" router-reserve aa:bb:cc:dd:ee:ff 192.168.1.60 2>&1); rc=$?
+check "router-reserve refuses when reservations are off" '[ $rc -ne 0 ] && grep -q "switched off" <<<"$out"'
+check "router logs out when reservations are off" 'grep -q logout "$FAKE/router-log"'
+echo 1 >"$FAKE/res-on"; touch "$FAKE/set-noop"; rm -f "$FAKE/router-log"
+out=$(bash "$VAULT" router-reserve aa:bb:cc:dd:ee:ff 192.168.1.60 2>&1); rc=$?
+check "router-reserve notices when the add did not stick" '[ $rc -ne 0 ] && grep -q "not in its list" <<<"$out"'
+check "router logs out when the add did not stick" 'grep -q logout "$FAKE/router-log"'
+rm -f "$FAKE/set-noop"; : >"$FAKE/res"
+out=$(bash "$VAULT" router-reserve aa:bb:cc:dd:ee:01 192.168.1.61 2>&1); rc=$?
+check "router-reserve works with no reservations yet" '[ $rc -eq 0 ] && grep -qx "192.168.1.61	aa:bb:cc:dd:ee:01" "$FAKE/res"'
+rm -f "$FAKE/set-noop"; export ROUTER_PW="wrong"
+out=$(bash "$VAULT" router-devices 2>&1); rc=$?
+check "router login failure is reported" '[ $rc -ne 0 ] && grep -q "login failed" <<<"$out" && no_secret "$out"'
+check "router temp files removed" '[ -z "$(ls "${TMPDIR:-/tmp}" | grep claude-vault-tmp)" ]'
 
 # --- usage, setup needs a terminal ---
 out=$(bash "$VAULT" 2>&1); rc=$?
