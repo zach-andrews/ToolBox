@@ -21,7 +21,7 @@ Version-controlled configuration for Claude Code: global instructions, settings 
 
 ## Usage
 
-Requirements: bash, jq, tmux (for sessions), Linux or macOS. `~/.local/bin` must be on `PATH`.
+Requirements: bash, jq, tmux (for sessions), Linux or macOS. `claude-vault` also needs curl, the Bitwarden CLI (`bw`) and, for `ha-ws`, python3. `~/.local/bin` must be on `PATH`.
 
 ```bash
 cd ~/repos/ToolBox/Claude

@@ -9,7 +9,7 @@
 #                                              "{{username}}" and "{{password}}" in the JSON body
 #                                              with that item's login
 #   claude-vault ha-ws <type> [file|-]         send one Home Assistant WebSocket command (JSON
-#                                              fields from the file are added to {"type": <type>})
+#                                              fields from the file, default {}, are added to {"type": <type>})
 #   claude-vault ha-ws-fill <item> <type> [file|-]
 #                                              the same, with "{{username}}"/"{{password}}" filled in
 #   claude-vault docker-env <item> <KEY>       write the item's password as KEY to the home-lab
@@ -249,15 +249,23 @@ send(0x1, json.dumps(cmd).encode())
 while True:
     m = recv()
     if m.get("id") == 1 and m.get("type") == "result":
-        print(json.dumps(m.get("result") if m.get("success") else m.get("error"), indent=1))
+        # ensure_ascii=False: values appear as they are (not \uXXXX), so redact matches them.
+        out = json.dumps(m.get("result") if m.get("success") else m.get("error"), indent=1, ensure_ascii=False)
+        sys.stdout.buffer.write((out + "\n").encode("utf-8"))
         sys.exit(0 if m.get("success") else 1)
 '
 
-# ha_ws <item or ""> <type> [body file|-]
+# ha_ws <item or ""> <type> [body file|-]. Without a body file, the body is {}.
+WS_TYPE_RE='^[a-z_]+(/[a-z_]+)*$'
 ha_ws() {
   local fill="$1" type="$2" body tok
   FILL_USER="" FILL_PASS=""
-  [[ "$type" =~ ^[a-z_]+(/[a-z_]+)*$ ]] || die "invalid WebSocket command type: $type"
+  [[ "$type" =~ $WS_TYPE_RE ]] || die "invalid WebSocket command type: $type"
+  # Commands that would hand out a new credential, which redaction can't catch.
+  case "$type" in
+    auth/long_lived_access_token | auth/sign_path | auth/refresh_tokens | auth/current_user/*token*)
+      die "$type is not allowed: it returns a new credential" ;;
+  esac
   command -v python3 >/dev/null 2>&1 || die "python3 not found (needed for ha-ws)"
   tmpdir
   if [ $# -ge 3 ]; then body=$(read_body "$3"); else printf '{}' >"$TMP/body"; body="$TMP/body"; fi
@@ -285,12 +293,12 @@ docker_env() {
   [ -n "$pw" ] || die "'$name' has no login password"
   case "$pw" in *"'"* | *$'\n'* | *$'\r'*) die "'$name' contains a quote or line break; not usable in .env" ;; esac
   printf '%s\n' "$pw" | ssh -o BatchMode=yes "$DOCKER_SSH" \
-    "sudo sh -c $(printf '%q' "$ENV_SH") sh $(printf '%q' "$DOCKER_ENV") $(printf '%q' "$key")" ||
+    "sudo -n sh -c $(printf '%q' "$ENV_SH") sh $(printf '%q' "$DOCKER_ENV") $(printf '%q' "$key")" ||
     die "$key not saved"
   echo "$key saved in $DOCKER_ENV on the Docker VM"
 }
 # Runs on the Docker VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
-ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
+ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT HUP INT TERM; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
 
 # save_item <name> <password from stdin> [replace]
 save_item() {

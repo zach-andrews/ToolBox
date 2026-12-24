@@ -157,6 +157,10 @@ for t in 'Supervisor/api' 'a b' '../x' 'x/'; do
   out=$(bash "$VAULT" ha-ws "$t" 2>&1); rc=$?
   check "ha-ws rejects type: $t" '[ $rc -ne 0 ]'
 done
+for t in auth/long_lived_access_token auth/sign_path auth/refresh_tokens; do
+  out=$(bash "$VAULT" ha-ws "$t" 2>&1); rc=$?
+  check "ha-ws refuses credential command: $t" '[ $rc -ne 0 ] && grep -q "new credential" <<<"$out"'
+done
 out=$(printf '{"type":"other"}' | bash "$VAULT" ha-ws auth/current_user - 2>&1); rc=$?
 check "ha-ws rejects a type in the body" '[ $rc -ne 0 ]'
 
@@ -168,7 +172,7 @@ cat >"$FAKE/bin/ssh" <<'EOF'
 for a in "$@"; do cmd="$a"; done
 printf '%s\n' "$@" >"$FAKE/ssh-args"
 cmd=${cmd//\/svr\/appdata\/home-lab\/.env/$FAKE\/env}
-bash -c "sudo() { \"\$@\"; }; $cmd"
+bash -c "sudo() { [ \"\$1\" = -n ] && shift; \"\$@\"; }; $cmd"
 EOF
 chmod +x "$FAKE/bin/ssh"
 jq -c 'map(if .name == "Enphase" then .login.password = "p@ss-SECRET!$x" else . end)' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
