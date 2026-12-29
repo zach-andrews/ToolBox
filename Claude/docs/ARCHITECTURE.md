@@ -63,7 +63,7 @@ reads vault (Edit denied)
 | Native Remote Control, ListAgents and SendMessage | No orchestration framework. External tools (e.g. Herder) are only worth considering if a native gap shows up. |
 | `same-dir` spawn, capacity 2, plus `edit-lock` hook | Projects share one working tree; the hook keeps two conversations from editing one file at once. |
 | Auto mode by default | Autonomous execution is a goal: the user hands over a task and walks away. Guard, deny and ask rules stay. |
-| Project instructions in each project repo | Only `assistant` (no remote of its own) is templated in ToolBox. |
+| Project instructions in each project repo | Every project, `assistant` included, has its own repo; ToolBox holds no copies. |
 | Hook path `$HOME/.claude/hooks/guard.sh` | The same settings work on Linux and macOS regardless of where the repo is cloned. |
 | bash 3.2 compatible | macOS ships bash 3.2 at `/bin/bash`. |
 
@@ -88,7 +88,7 @@ reads vault (Edit denied)
 **Next**
 
 1. Move AI Development onto `claude-sessions` (manual mode, same-dir, capacity 2). The user restarts it; Claude doesn't stop its own server.
-2. Mac Mini: clone, `setup.sh --apply`, `claude-sessions init assistant`, `start all`. In that one terminal session, `claude-sessions trust assistant` (Personal Assistant can't appear in the app until its folder is trusted), then trust the other folders from Personal Assistant in chat.
+2. Mac Mini: clone, `setup.sh --apply`, clone the project repos (`assistant` included) into `~/repos`, `start all`. In that one terminal session, `claude-sessions trust assistant` (Personal Assistant can't appear in the app until its folder is trusted), then trust the other folders from Personal Assistant in chat.
 3. Start at boot: a launchd LaunchAgent on the Mac (see SESSIONS.md), or a systemd user unit on Linux.
 4. Push the commits once the user is happy (nothing is pushed yet).
 

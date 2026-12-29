@@ -15,7 +15,6 @@ Version-controlled configuration for Claude Code: global instructions, settings 
 | `hooks/*` | Hooks (`guard.sh`, `edit-lock.sh`) | symlink per file in `~/.claude/hooks/` |
 | `bin/*` | Commands (`claude-sessions`) | symlink per file in `~/.local/bin/` |
 | `sessions/sessions.conf` | Persistent project sessions | read by `claude-sessions` |
-| `projects/<slug>/` | Templates for projects without their own repo (`assistant`) | `claude-sessions init <slug>` |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), [Sessions](docs/SESSIONS.md) | — |
 | `tests/` | Hook and script tests | — |
 

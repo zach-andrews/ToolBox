@@ -23,7 +23,7 @@ Claude Code runs with the user's privileges, on machines that hold SSH keys, clo
 | Sessions run in auto mode (autonomy is a goal); the auto-mode classifier reviews each action, and the guard, deny and ask rules still apply | 2, 3 | `settings.json`, `bin/claude-sessions` |
 | `ask` rules on `claude-sessions stop/restart`, `tmux kill-*`/`respawn-*`, `pkill`, `killall` (prefix rules, see SESSIONS.md); the script also needs `--yes` and won't stop its own server | 2 | `settings.json`, `bin/claude-sessions` |
 | Peer messages are requests, never approval; only Personal Assistant delegates | 3 | `CLAUDE.md`, `skills/sessions` |
-| Personal Assistant gets the Obsidian vault via `additionalDirectories` with an `Edit` deny rule (covers all file-editing tools) | 1, 3 | `projects/assistant/.claude/settings.json` |
+| Personal Assistant gets the Obsidian vault via `additionalDirectories` with an `Edit` deny rule (covers all file-editing tools) | 1, 3 | `.claude/settings.json` in the `assistant` repo |
 | `edit-lock` hook: one session edits a file at a time | data safety | `hooks/edit-lock.sh` |
 | Small read-only allowlist (matters only outside auto mode) | 2, 3 | `settings.json` |
 | Instructions: never handle secrets, ask before outward-facing actions | 1–3 | `CLAUDE.md` |

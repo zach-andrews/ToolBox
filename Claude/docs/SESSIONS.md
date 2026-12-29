@@ -12,7 +12,6 @@ One persistent Claude Code Remote Control server per project, used from the Clau
 | `claude remote-control --spawn same-dir --capacity 2 --permission-mode auto` | The server. Up to 2 conversations at once in the project folder, in auto mode. |
 | `hooks/edit-lock.sh` | Stops two sessions editing the same file at once. |
 | `skills/sessions/` | Tells Claude how to manage sessions and message other sessions, loaded only when relevant. |
-| `projects/<slug>/` | Template for projects with no repo of their own (`assistant`); `claude-sessions init <slug>` creates the folder from it. |
 
 Project instructions live in each project: `CLAUDE.md` (`.claude/CLAUDE.md` in the Obsidian vault, so Obsidian doesn't show it).
 
@@ -91,13 +90,13 @@ Then with all four sessions running:
 - `ask` rules cover `claude-sessions stop|restart|trust` (bare and by the usual paths), `tmux kill-*`/`respawn-*`/`send(-keys)`/`paste-buffer`/`run(-shell)`, `pkill` and `killall`. They are prefix rules, so other spellings (another path, `tmux -L x send-keys`, `kill <pid>`) aren't covered. Those still prompt in default mode, because they aren't on the allowlist, but may not in auto mode. Whether auto mode honours `ask` rules wasn't tested. The script also needs `--yes` (or typed confirmation in a terminal), and refuses to stop the server it runs inside (checked across all of the server's tmux windows).
 - `setup.sh` replaces arrays: local entries in `permissions.ask` or `hooks.SessionEnd` are overwritten on install and removed on uninstall (a backup is taken), as already happens for `allow`, `deny` and `PreToolUse`.
 - `status` shows `running` while the tmux session's pane is alive. For a server started by hand in an interactive shell (such as the original `claude-toolbox`), that can include a shell left behind after `claude rc` exited. CONVS counts every interactive session in the folder.
-- `additionalDirectories` grants the same access as the project folder; it isn't read-only. Read-only is enforced with an `Edit(path/**)` deny rule (see `projects/assistant/.claude/settings.json`). `Edit` rules cover all file-editing tools; Claude Code ignores `Write(path)` rules and warns about them. Verified: with that rule, Write and Edit into the folder are refused even in `acceptEdits` mode. `additionalDirectories` is ignored in folders that haven't been trusted. Bash can still write there, so it's a guardrail, not a sandbox.
+- `additionalDirectories` grants the same access as the project folder; it isn't read-only. Read-only is enforced with an `Edit(path/**)` deny rule (see `.claude/settings.json` in the `assistant` repo). `Edit` rules cover all file-editing tools; Claude Code ignores `Write(path)` rules and warns about them. Verified: with that rule, Write and Edit into the folder are refused even in `acceptEdits` mode. `additionalDirectories` is ignored in folders that haven't been trusted. Bash can still write there, so it's a guardrail, not a sandbox.
 
 ## Portability (Mac Mini)
 
 Everything is bash 3.2, tmux, jq and git, from the Brewfile. OS differences are handled in the script: the working dir of a process comes from `/proc` on Linux and from `lsof` on macOS.
 
-To set up the Mac Mini: clone ToolBox, `Claude/setup.sh --apply`, clone the project repos into `~/repos`, `claude-sessions init assistant`, `claude-sessions start all`. A server waiting on its trust prompt isn't in the app yet, so on a fresh machine trust the first one from that same terminal (`claude-sessions trust assistant`, which asks you to type the slug). Then ask Personal Assistant in the app to trust the rest (`claude-sessions trust <slug> --yes` after you say yes). The bootstrap is the only terminal step.
+To set up the Mac Mini: clone ToolBox, `Claude/setup.sh --apply`, clone the project repos (`assistant` included) into `~/repos`, `claude-sessions start all`. A server waiting on its trust prompt isn't in the app yet, so on a fresh machine trust the first one from that same terminal (`claude-sessions trust assistant`, which asks you to type the slug). Then ask Personal Assistant in the app to trust the rest (`claude-sessions trust <slug> --yes` after you say yes). The bootstrap is the only terminal step.
 
 Not testable on Debian: macOS `lsof` and `pgrep` behaviour, bash 3.2 itself, and the Keychain login used by Remote Control on macOS.
 
