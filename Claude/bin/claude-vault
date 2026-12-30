@@ -16,8 +16,9 @@
 #                                              .env on the Docker VM (for docker compose)
 #   claude-vault router-devices                list the router's DHCP pool, reservations and devices
 #   claude-vault router-reserve <MAC> <IP>     add one DHCP reservation on the router (never deletes)
-#   claude-vault router-dns [IP[,IP]]          show the DNS servers the router's DHCP hands out,
-#                                              or replace them (prints the old value, for undo)
+#   claude-vault router-dns [IP[,IP]|auto]     show the DNS servers the router's DHCP hands out,
+#                                              set custom ones, or go back to the router's default
+#                                              (prints the undo)
 #   claude-vault new <name> [length]           generate a password and save it as a new item
 #   claude-vault put <name>                    save stdin as an item's password (creates or replaces)
 #
@@ -395,37 +396,63 @@ router_reserve() {
   echo "reserved $ip for $mac"
 }
 
-# router_dns [IP[,IP]]: show the DHCP pool's settings, including the DNS
-# servers it hands out, or replace that list (1-2 IPv4 addresses). Changes
-# nothing else; clients pick up the new list when they renew their lease.
+# router_dns [IP[,IP] | auto]: show the DHCP pool's settings, including the
+# DNS servers it hands out; or set custom DNS servers (1-2 IPv4 addresses);
+# or "auto", back to the router's default (itself plus the ISP's server).
+# The router keeps the setting in two places, and regenerates the pool's list
+# unless the bridge's EnableCustomDNS is on, so this writes both in one request,
+# the way its DHCP Settings page does. Changes nothing else; clients pick it up
+# when they renew their lease.
+DHCP_STATE="Device.Bridging.Bridge.1.X_AXON_DHCPv4ServerState"
 router_dns() {
-  local new="${1:-}" old code
+  local new="${1:-}" old oldmode code body
   local oct='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
   local ip_re="$oct\\.$oct\\.$oct\\.$oct"
-  if [ -n "$new" ]; then
+  if [ -n "$new" ] && [ "$new" != auto ]; then
     # Whole-string match: a newline or & must not let extra parameters through.
-    [[ $new =~ ^$ip_re(,$ip_re)?$ ]] || die "expected one or two IPv4 addresses, comma-separated: $new"
+    [[ $new =~ ^$ip_re(,$ip_re)?$ ]] || die "expected auto, or one or two IPv4 addresses, comma-separated: $new"
   fi
   router_login
   if [ -z "$new" ]; then
     router_get 'Object=Device.DHCPv4.Server.Pool.1.' |
       jq -r '.Objects[]? | select(.ObjName == "Device.DHCPv4.Server.Pool.1.") | .Param[]?
         | select(.ParamName | test("DNS|Enable$|MinAddress|MaxAddress|LeaseTime|IPRouters")) | "\(.ParamName)\t\(.ParamValue)"'
+    printf 'EnableCustomDNS\t%s\n' "$(router_dns_mode)"
     router_get 'Object=Device.IP.Interface.1.&IPv6Enable=' | router_table IPv6Enable | sed 's/^/IPv6Enable (LAN)\t/'
     return
   fi
-  old=$(router_dns_get)
-  [ -n "$old" ] || die "could not read the current DNS servers"
-  [ "$old" != "$new" ] || { echo "DNS servers already $new"; return; }
+  old=$(router_dns_get); oldmode=$(router_dns_mode)
+  [ -n "$old" ] && [ -n "$oldmode" ] || die "could not read the current DNS settings"
+  case "$oldmode" in 1|true) oldmode=1 ;; *) oldmode=0 ;; esac
+  if [ "$new" = auto ]; then
+    [ "$oldmode" = 0 ] && { echo "DNS servers already automatic ($old)"; return; }
+    body="Object=$DHCP_STATE&Operation=Modify&EnableCustomDNS=false"
+  else
+    [ "$oldmode" = 1 ] && [ "$old" = "$new" ] && { echo "DNS servers already $new"; return; }
+    body="Object=Device.DHCPv4.Server.Pool.1&Operation=Modify&DNSServers=$new,Object=$DHCP_STATE&Operation=Modify&EnableCustomDNS=true&DNSServers=$new"
+  fi
   code=$(rcurl -o "$TMP/out" -w '%{http_code}' -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data-binary "Object=Device.DHCPv4.Server.Pool.1&DNSServers=$new" "$ROUTER/cgi/cgi_set") || die "router not reachable"
+    --data-binary "$body" "$ROUTER/cgi/cgi_set") || die "router not reachable"
   [ "$code" = 200 ] || { redact "${ROUTER_SECRETS[@]}" <"$TMP/out" >&2; die "router refused (HTTP $code)"; }
+  if [ "$new" = auto ]; then
+    case "$(router_dns_mode)" in 0|false) ;; *) die "the router answered OK, but custom DNS is still on" ;; esac
+    echo "DHCP DNS servers: $old (custom) -> automatic, now $(router_dns_get) (undo: claude-vault router-dns $old)"
+    return
+  fi
+  case "$(router_dns_mode)" in 1|true) ;; *) die "the router answered OK, but custom DNS is not on (DNS was '$old')" ;; esac
   [ "$(router_dns_get)" = "$new" ] || die "the router answered OK, but DNSServers is not $new (it was '$old')"
-  if [[ $old =~ ^$ip_re(,$ip_re)?$ ]]; then
+  if [ "$oldmode" = 0 ]; then
+    echo "DHCP DNS servers: $old (automatic) -> $new (undo: claude-vault router-dns auto)"
+  elif [[ $old =~ ^$ip_re(,$ip_re)?$ ]]; then
     echo "DHCP DNS servers: $old -> $new (undo: claude-vault router-dns $old)"
   else
     echo "DHCP DNS servers: '$old' -> $new (restore the old value in the router's web page)"
   fi
+}
+# EnableCustomDNS on the bridge's DHCP state: 1 means the pool's list is kept.
+router_dns_mode() {
+  router_get "Object=$DHCP_STATE&EnableCustomDNS=" |
+    jq -r '.Objects[]? | .Param[]? | select(.ParamName == "EnableCustomDNS") | .ParamValue' | head -1
 }
 # The pool's own DNSServers value (not its children's), spaces removed.
 router_dns_get() {
