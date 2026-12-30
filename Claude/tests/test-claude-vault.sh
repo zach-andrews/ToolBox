@@ -73,8 +73,12 @@ if [ -n "$url" ]; then
     */cgi/cgi_action\?Action=Logout) echo logout >>"$FAKE/router-log" ;;
     *StaticAddress) body=$(awk -F'\t' '{printf "%s{\"Param\":[{\"ParamName\":\"Yiaddr\",\"ParamValue\":\"%s\"},{\"ParamName\":\"Chaddr\",\"ParamValue\":\"%s\"}]}", (NR>1?",":""), $1, $2}' "$FAKE/res"); body="{\"Objects\":[$body]}" ;;
     *Device.Hosts.Host*) body="{\"Objects\":[{\"Param\":[{\"ParamName\":\"IPAddress\",\"ParamValue\":\"192.168.1.9\"},{\"ParamName\":\"HostName\",\"ParamValue\":\"$ROUTER_PW\"}]}]}" ;;
-    *Pool.1.*) body="{\"Objects\":[{\"Param\":[{\"ParamName\":\"X_AXON_EnableReservation\",\"ParamValue\":\"$(cat "$FAKE/res-on")\"},{\"ParamName\":\"MinAddress\",\"ParamValue\":\"192.168.1.2\"}]}]}" ;;
+    *Device.IP.Interface.1.*) body='{"Objects":[{"Param":[{"ParamName":"IPv6Enable","ParamValue":"0"}]}]}' ;;
+    *Pool.1.*) body="{\"Objects\":[{\"ObjName\":\"Device.DHCPv4.Server.Pool.1.\",\"Param\":[{\"ParamName\":\"X_AXON_EnableReservation\",\"ParamValue\":\"$(cat "$FAKE/res-on")\"},{\"ParamName\":\"MinAddress\",\"ParamValue\":\"192.168.1.2\"},{\"ParamName\":\"DNSServers\",\"ParamValue\":\"$(cat "$FAKE/dns")\"}]}]}" ;;
     */cgi/cgi_set) cp "$FAKE/curl-data" "$FAKE/set-body"
+      case "$(cat "$FAKE/set-body")" in *DNSServers=*)
+        [ -f "$FAKE/set-noop" ] || sed -n 's/.*DNSServers=\([^&]*\).*/\1/p' "$FAKE/set-body" >"$FAKE/dns"
+        if [ -n "$o" ]; then : >"$o"; fi; [ -n "$w" ] && printf 200; exit 0 ;; esac
       ip=$(sed -n 's/.*Yiaddr=\([^&]*\).*/\1/p' "$FAKE/set-body"); mac=$(sed -n 's/.*Chaddr=\([^&]*\).*/\1/p' "$FAKE/set-body")
       [ -f "$FAKE/set-noop" ] || printf '%s\t%s\n' "$ip" "$mac" >>"$FAKE/res" ;;
   esac
@@ -218,7 +222,7 @@ check "docker-env rejects a value with a quote" '[ $rc -ne 0 ] && grep -q "quote
 
 # --- router ---
 export ROUTER_PW="$RPASS"
-printf '192.168.1.13\t00:17:88:69:96:A4\n' >"$FAKE/res"; echo 1 >"$FAKE/res-on"
+printf '192.168.1.13\t00:17:88:69:96:A4\n' >"$FAKE/res"; echo 1 >"$FAKE/res-on"; echo 192.168.1.1 >"$FAKE/dns"
 rm -f "$FAKE/router-log" "$FAKE/url-log" "$FAKE/curl-args-all"
 out=$(bash "$VAULT" router-devices 2>&1); rc=$?
 check "router-devices succeeds" '[ $rc -eq 0 ] && grep -q "00:17:88:69:96:A4" <<<"$out"'
@@ -254,6 +258,28 @@ check "router logs out when the add did not stick" 'grep -q logout "$FAKE/router
 rm -f "$FAKE/set-noop"; : >"$FAKE/res"
 out=$(bash "$VAULT" router-reserve aa:bb:cc:dd:ee:01 192.168.1.61 2>&1); rc=$?
 check "router-reserve works with no reservations yet" '[ $rc -eq 0 ] && grep -qx "192.168.1.61	aa:bb:cc:dd:ee:01" "$FAKE/res"'
+rm -f "$FAKE/set-noop"
+echo "192.168.1.1,205.171.2.65" >"$FAKE/dns"; rm -f "$FAKE/set-body" "$FAKE/router-log"
+out=$(bash "$VAULT" router-dns 2>&1); rc=$?
+check "router-dns shows the DNS servers" '[ $rc -eq 0 ] && grep -qx "DNSServers	192.168.1.1,205.171.2.65" <<<"$out" && [ ! -f "$FAKE/set-body" ]'
+check "router-dns logs out" 'grep -q logout "$FAKE/router-log"'
+out=$(bash "$VAULT" router-dns 192.168.1.32 2>&1); rc=$?
+check "router-dns sets the DNS servers" '[ $rc -eq 0 ] && [ "$(cat "$FAKE/dns")" = 192.168.1.32 ]'
+check "router-dns sends only DNSServers" '[ "$(cat "$FAKE/set-body")" = "Object=Device.DHCPv4.Server.Pool.1&DNSServers=192.168.1.32" ]'
+check "router-dns prints the undo" 'grep -q "undo: claude-vault router-dns 192.168.1.1,205.171.2.65" <<<"$out"'
+rm -f "$FAKE/set-body"
+out=$(bash "$VAULT" router-dns 192.168.1.32 2>&1); rc=$?
+check "router-dns does nothing when already set" '[ $rc -eq 0 ] && grep -q "already" <<<"$out" && [ ! -f "$FAKE/set-body" ]'
+out=$(bash "$VAULT" router-dns 192.168.1.32,192.168.1.1 2>&1); rc=$?
+check "router-dns accepts two servers" '[ $rc -eq 0 ] && [ "$(cat "$FAKE/dns")" = 192.168.1.32,192.168.1.1 ]'
+for bad in x 1.2.3 256.1.1.1 1.2.3.4,5.6.7.8,9.9.9.9 "1.2.3.4&Enable=0" "1.2.3.4${nl}x" "1.2.3.4,"; do
+  rm -f "$FAKE/set-body"
+  out=$(bash "$VAULT" router-dns "$bad" 2>&1); rc=$?
+  check "router-dns rejects bad input: ${bad//$nl/\\n}" '[ $rc -ne 0 ] && [ ! -f "$FAKE/set-body" ]'
+done
+touch "$FAKE/set-noop"; rm -f "$FAKE/router-log"
+out=$(bash "$VAULT" router-dns 192.168.1.1 2>&1); rc=$?
+check "router-dns notices when the change did not stick" '[ $rc -ne 0 ] && grep -q "is not 192.168.1.1" <<<"$out" && grep -q logout "$FAKE/router-log"'
 rm -f "$FAKE/set-noop"; export ROUTER_PW="wrong"
 out=$(bash "$VAULT" router-devices 2>&1); rc=$?
 check "router login failure is reported" '[ $rc -ne 0 ] && grep -q "login failed" <<<"$out" && no_secret "$out"'
