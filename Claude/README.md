@@ -11,7 +11,7 @@ Version-controlled configuration for Claude Code: global instructions, settings 
 | `CLAUDE.md` | Global instructions | symlink `~/.claude/CLAUDE.md` |
 | `settings.json` | Managed keys only: `permissions`, `hooks` | merged into `~/.claude/settings.json` |
 | `agents/*.md` | Subagents (`reviewer`) | symlink per file in `~/.claude/agents/` |
-| `skills/<name>/` | Skills (`handoff`, `sessions`) | symlink per directory in `~/.claude/skills/` |
+| `skills/<name>/` | Skills (`handoff`, `sessions`, `site-post`) | symlink per directory in `~/.claude/skills/` |
 | `hooks/*` | Hooks (`guard.sh`, `edit-lock.sh`) | symlink per file in `~/.claude/hooks/` |
 | `bin/*` | Commands (`claude-sessions`) | symlink per file in `~/.local/bin/` |
 | `sessions/sessions.conf` | Persistent project sessions | read by `claude-sessions` |
