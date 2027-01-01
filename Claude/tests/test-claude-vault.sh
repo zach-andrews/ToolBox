@@ -247,6 +247,21 @@ check "garmin-env: values not on the ssh command line" '! grep -q "SECRET" "$FAK
 check "garmin-env writes to the monitoring VM" 'grep -qx "zach@monitoring" "$FAKE/ssh-args"'
 check "garmin-env writes email and base64 password" '[ "$(cat "$FAKE/env")" = "$(printf "A=1\nGARMINCONNECT_EMAIL='"'"'%s'"'"'\nGARMINCONNECT_BASE64_PASSWORD='"'"'%s'"'"'" "$USER_NAME" "$(printf %s "$GPW" | base64)")" ]'
 
+# --- influx-env (same fake ssh, monitoring VM path) ---
+printf 'A=1\nINFLUXDB_GRAFANA_PASSWORD=old\n' >"$FAKE/env"
+out=$(bash "$VAULT" influx-env 2>&1); rc=$?
+check "influx-env needs the items" '[ $rc -ne 0 ] && ! grep -q INFLUXDB_ADMIN "$FAKE/env"'
+n=20
+for u in admin garmin grafana homeassistant; do
+  n=$((n + 1))
+  jq -c --arg id "i$n" --arg nm "InfluxDB $u" --arg p "influx-SECRET-$u" '. + [{"id":$id,"name":$nm,"organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":null,"password":$p}}]' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+done
+out=$(bash "$VAULT" influx-env 2>&1); rc=$?
+check "influx-env succeeds" '[ $rc -eq 0 ] && [ "$(grep -c saved <<<"$out")" = 4 ]'
+check "influx-env prints no value" 'no_secret "$out" && ! grep -q "influx-SECRET" <<<"$out"'
+check "influx-env: values not on the ssh command line" '! grep -q "SECRET" "$FAKE/ssh-args"'
+check "influx-env writes the four keys, keeps the rest" '[ "$(cat "$FAKE/env")" = "$(printf "A=1\nINFLUXDB_ADMIN_PASSWORD='"'"'influx-SECRET-admin'"'"'\nINFLUXDB_GARMIN_PASSWORD='"'"'influx-SECRET-garmin'"'"'\nINFLUXDB_GRAFANA_PASSWORD='"'"'influx-SECRET-grafana'"'"'\nINFLUXDB_HA_PASSWORD='"'"'influx-SECRET-homeassistant'"'"'")" ]'
+
 # --- router ---
 export ROUTER_PW="$RPASS"
 printf '192.168.1.13\t00:17:88:69:96:A4\n' >"$FAKE/res"; echo 1 >"$FAKE/res-on"; echo 192.168.1.1 >"$FAKE/dns"; echo 0 >"$FAKE/dnsmode"

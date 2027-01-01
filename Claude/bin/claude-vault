@@ -16,6 +16,10 @@
 #                                              .env on the Docker VM (for docker compose)
 #   claude-vault garmin-env                    write the "Garmin Connect" login to the monitoring
 #                                              VM's .env (email, and the password base64-encoded)
+#   claude-vault influx-env                    write the four "InfluxDB <user>" passwords (admin,
+#                                              garmin, grafana, homeassistant) to the monitoring
+#                                              VM's env file as INFLUXDB_<USER>_PASSWORD
+#                                              (homeassistant: INFLUXDB_HA_PASSWORD)
 #   claude-vault router-devices                list the router's DHCP pool, reservations and devices
 #   claude-vault router-reserve <MAC> <IP>     add one DHCP reservation on the router (never deletes)
 #   claude-vault router-dns [IP[,IP]|auto]     show the DNS servers the router's DHCP hands out,
@@ -319,6 +323,20 @@ garmin_env() {
   echo "GARMINCONNECT_EMAIL and GARMINCONNECT_BASE64_PASSWORD saved in $MONITORING_ENV on the monitoring VM"
 }
 
+# Monitoring VM: InfluxDB logins (home-lab/monitoring/influxdb). Items and keys are fixed.
+influx_env() {
+  local pair item key pw
+  session
+  for pair in "InfluxDB admin:INFLUXDB_ADMIN_PASSWORD" "InfluxDB garmin:INFLUXDB_GARMIN_PASSWORD" \
+    "InfluxDB grafana:INFLUXDB_GRAFANA_PASSWORD" "InfluxDB homeassistant:INFLUXDB_HA_PASSWORD"; do
+    item=${pair%%:*} key=${pair#*:}
+    pw=$(item_json "$item" | jq -r '.login.password // empty')
+    [ -n "$pw" ] || die "'$item' has no login password"
+    printf '%s' "$pw" | env_put "$item" "$MONITORING_SSH" "$MONITORING_ENV" "$key"
+    echo "$key saved in $MONITORING_ENV on the monitoring VM"
+  done
+}
+
 # env_put <item name> <ssh target> <file> <KEY>: set KEY to the value on stdin in
 # that host's env file, as root. The value travels over stdin only.
 env_put() {
@@ -530,6 +548,7 @@ case "${1:-}" in
   ha-ws-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_ws "$@" ;;
   docker-env) [ $# -eq 3 ] || usage; docker_env "$2" "$3" ;;
   garmin-env) [ $# -eq 1 ] || usage; garmin_env ;;
+  influx-env) [ $# -eq 1 ] || usage; influx_env ;;
   router-devices) [ $# -eq 1 ] || usage; router_devices ;;
   router-reserve) [ $# -eq 3 ] || usage; router_reserve "$2" "$3" ;;
   router-dns) [ $# -le 2 ] || usage; router_dns "${2:-}" ;;
