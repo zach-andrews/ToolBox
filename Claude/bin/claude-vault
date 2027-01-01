@@ -14,6 +14,8 @@
 #                                              the same, with "{{username}}"/"{{password}}" filled in
 #   claude-vault docker-env <item> <KEY>       write the item's password as KEY to the home-lab
 #                                              .env on the Docker VM (for docker compose)
+#   claude-vault garmin-env                    write the "Garmin Connect" login to the monitoring
+#                                              VM's .env (email, and the password base64-encoded)
 #   claude-vault router-devices                list the router's DHCP pool, reservations and devices
 #   claude-vault router-reserve <MAC> <IP>     add one DHCP reservation on the router (never deletes)
 #   claude-vault router-dns [IP[,IP]|auto]     show the DNS servers the router's DHCP hands out,
@@ -24,7 +26,7 @@
 #
 # Claude's Bitwarden account sees only the shared folder below (a collection in
 # the user's free organization). Values only travel to the fixed destination
-# in this script (Home Assistant, the Docker VM .env, the router login) or into Bitwarden; they are never printed,
+# in this script (Home Assistant, the Docker and monitoring VM .env files, the router login) or into Bitwarden; they are never printed,
 # and any value used is removed from the output. The guard blocks Claude from
 # the stored login (~/.config/claude-vault) and from running `bw get/unlock`.
 # Adding a destination is a code change the user approves. Bash 3.2+; ha-ws
@@ -41,7 +43,7 @@ HA_URL="http://$HA_HOST"
 HA_TOKEN_ITEM="Home Assistant token"
 
 die() { echo "claude-vault: $*" >&2; exit 1; }
-usage() { sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 command -v bw >/dev/null 2>&1 || die "bw (Bitwarden CLI) not found"
 command -v jq >/dev/null 2>&1 || die "jq not found"
 
@@ -296,13 +298,39 @@ docker_env() {
   item=$(item_json "$name")
   pw=$(printf '%s' "$item" | jq -r '.login.password // empty')
   [ -n "$pw" ] || die "'$name' has no login password"
-  case "$pw" in *"'"* | *$'\n'* | *$'\r'*) die "'$name' contains a quote or line break; not usable in .env" ;; esac
-  printf '%s\n' "$pw" | ssh -o BatchMode=yes "$DOCKER_SSH" \
-    "sudo -n sh -c $(printf '%q' "$ENV_SH") sh $(printf '%q' "$DOCKER_ENV") $(printf '%q' "$key")" ||
-    die "$key not saved"
+  printf '%s' "$pw" | env_put "$name" "$DOCKER_SSH" "$DOCKER_ENV" "$key"
   echo "$key saved in $DOCKER_ENV on the Docker VM"
 }
-# Runs on the Docker VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
+
+# Monitoring VM: the Garmin login for garmin-fetch-data (home-lab/monitoring/health).
+# Item, keys and file are fixed; the password goes in base64, as that script expects.
+MONITORING_SSH="zach@monitoring"
+MONITORING_ENV="/opt/monitoring/.env"
+GARMIN_ITEM="Garmin Connect"
+garmin_env() {
+  local item user pw
+  session
+  item=$(item_json "$GARMIN_ITEM")
+  user=$(printf '%s' "$item" | jq -r '.login.username // empty')
+  pw=$(printf '%s' "$item" | jq -r '.login.password // empty')
+  [ -n "$user" ] && [ -n "$pw" ] || die "'$GARMIN_ITEM' needs a username (the email) and a password"
+  printf '%s' "$user" | env_put "$GARMIN_ITEM" "$MONITORING_SSH" "$MONITORING_ENV" GARMINCONNECT_EMAIL
+  printf '%s' "$pw" | base64 | tr -d '\n' | env_put "$GARMIN_ITEM" "$MONITORING_SSH" "$MONITORING_ENV" GARMINCONNECT_BASE64_PASSWORD
+  echo "GARMINCONNECT_EMAIL and GARMINCONNECT_BASE64_PASSWORD saved in $MONITORING_ENV on the monitoring VM"
+}
+
+# env_put <item name> <ssh target> <file> <KEY>: set KEY to the value on stdin in
+# that host's env file, as root. The value travels over stdin only.
+env_put() {
+  local v
+  v=$(cat)
+  [ -n "$v" ] || die "'$1' gave an empty value"
+  case "$v" in *"'"* | *$'\n'* | *$'\r'*) die "'$1' contains a quote or line break; not usable in .env" ;; esac
+  printf '%s\n' "$v" | ssh -o BatchMode=yes "$2" \
+    "sudo -n sh -c $(printf '%q' "$ENV_SH") sh $(printf '%q' "$3") $(printf '%q' "$4")" ||
+    die "$4 not saved"
+}
+# Runs on the target VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
 ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT HUP INT TERM; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
 
 # --- Router (CenturyLink C4000 series at 192.168.1.1) -------------------------
@@ -501,6 +529,7 @@ case "${1:-}" in
   ha-ws) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; ha_ws "" "$@" ;;
   ha-ws-fill) [ $# -ge 3 ] && [ $# -le 4 ] || usage; shift; ha_ws "$@" ;;
   docker-env) [ $# -eq 3 ] || usage; docker_env "$2" "$3" ;;
+  garmin-env) [ $# -eq 1 ] || usage; garmin_env ;;
   router-devices) [ $# -eq 1 ] || usage; router_devices ;;
   router-reserve) [ $# -eq 3 ] || usage; router_reserve "$2" "$3" ;;
   router-dns) [ $# -le 2 ] || usage; router_dns "${2:-}" ;;

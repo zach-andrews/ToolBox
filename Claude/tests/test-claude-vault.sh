@@ -226,6 +226,27 @@ jq -c "map(if .name == \"Enphase\" then .login.password = \"it's\" else . end)" 
 out=$(bash "$VAULT" docker-env Enphase X 2>&1); rc=$?
 check "docker-env rejects a value with a quote" '[ $rc -ne 0 ] && grep -q "quote" <<<"$out"'
 
+# --- garmin-env (same fake ssh, monitoring VM path) ---
+GPW="garmin-SECRET-pw!"
+printf 'A=1\nGARMINCONNECT_EMAIL=old\n' >"$FAKE/env"
+chmod 600 "$FAKE/env"
+cat >"$FAKE/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do cmd="$a"; done
+printf '%s\n' "$@" >"$FAKE/ssh-args"
+cmd=${cmd//\/opt\/monitoring\/.env/$FAKE\/env}
+bash -c "sudo() { [ \"\$1\" = -n ] && shift; \"\$@\"; }; $cmd"
+EOF
+out=$(bash "$VAULT" garmin-env 2>&1); rc=$?
+check "garmin-env needs the item" '[ $rc -ne 0 ] && grep -q "no single item" <<<"$out"'
+jq -c --arg u "$USER_NAME" --arg p "$GPW" '. + [{"id":"i9","name":"Garmin Connect","organizationId":"o1","collectionIds":["c1"],"type":1,"login":{"username":$u,"password":$p}}]' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+out=$(bash "$VAULT" garmin-env 2>&1); rc=$?
+check "garmin-env succeeds" '[ $rc -eq 0 ] && grep -q "saved" <<<"$out"'
+check "garmin-env prints no value" 'no_secret "$out"'
+check "garmin-env: values not on the ssh command line" '! grep -q "SECRET" "$FAKE/ssh-args" && ! grep -q "$(printf %s "$GPW" | base64)" "$FAKE/ssh-args"'
+check "garmin-env writes to the monitoring VM" 'grep -qx "zach@monitoring" "$FAKE/ssh-args"'
+check "garmin-env writes email and base64 password" '[ "$(cat "$FAKE/env")" = "$(printf "A=1\nGARMINCONNECT_EMAIL='"'"'%s'"'"'\nGARMINCONNECT_BASE64_PASSWORD='"'"'%s'"'"'" "$USER_NAME" "$(printf %s "$GPW" | base64)")" ]'
+
 # --- router ---
 export ROUTER_PW="$RPASS"
 printf '192.168.1.13\t00:17:88:69:96:A4\n' >"$FAKE/res"; echo 1 >"$FAKE/res-on"; echo 192.168.1.1 >"$FAKE/dns"; echo 0 >"$FAKE/dnsmode"
