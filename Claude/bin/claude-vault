@@ -25,12 +25,20 @@
 #   claude-vault router-dns [IP[,IP]|auto]     show the DNS servers the router's DHCP hands out,
 #                                              set custom ones, or go back to the router's default
 #                                              (prints the undo)
+#   claude-vault slack channels                list the public Slack channels
+#   claude-vault slack create <name>           create a public channel
+#   claude-vault slack rename <old> <new>      rename one
+#   claude-vault slack archive <name> --yes    archive one (can be undone in Slack)
+#   claude-vault slack post <name> [file|-]    post a message (Slack mrkdwn) as the bot
+#   claude-vault slack-env                     write the bot token (can only post) to the
+#                                              monitoring VM's .env, for Grafana and the health summary
+#   claude-vault slack-nas                     write it to the NAS, for its server check
 #   claude-vault new <name> [length]           generate a password and save it as a new item
 #   claude-vault put <name>                    save stdin as an item's password (creates or replaces)
 #
 # Claude's Bitwarden account sees only the shared folder below (a collection in
 # the user's free organization). Values only travel to the fixed destination
-# in this script (Home Assistant, the Docker and monitoring VM .env files, the router login) or into Bitwarden; they are never printed,
+# in this script (Home Assistant, the Docker and monitoring VM .env files, the router login, Slack) or into Bitwarden; they are never printed,
 # and any value used is removed from the output. The guard blocks Claude from
 # the stored login (~/.config/claude-vault) and from running `bw get/unlock`.
 # Adding a destination is a code change the user approves. Bash 3.2+; ha-ws
@@ -47,7 +55,7 @@ HA_URL="http://$HA_HOST"
 HA_TOKEN_ITEM="Home Assistant token"
 
 die() { echo "claude-vault: $*" >&2; exit 1; }
-usage() { sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '4,37p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 command -v bw >/dev/null 2>&1 || die "bw (Bitwarden CLI) not found"
 command -v jq >/dev/null 2>&1 || die "jq not found"
 
@@ -119,7 +127,7 @@ redact() {
   out=$(cat)
   for v in "$@"; do
     [ -n "$v" ] || continue
-    e=$(jq -rn --arg v "$v" '$v | @json | .[1:-1]')
+    e=$(printf '%s' "$v" | jq -Rrs '@json | .[1:-1]')
     [ "$e" != "$v" ] && out=${out//"$e"/[REDACTED]}
     out=${out//"$v"/[REDACTED]}
   done
@@ -351,6 +359,111 @@ env_put() {
 # Runs on the target VM as root: sh -c "$ENV_SH" sh <file> <KEY>, value on stdin.
 ENV_SH='set -eu; f=$1; k=$2; IFS= read -r v; [ -n "$v" ]; [ -f "$f" ] || { echo "$f does not exist" >&2; exit 1; }; t=$(mktemp "$f.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT HUP INT TERM; { grep -v "^$k=" "$f" || [ $? -eq 1 ]; } >"$t"; printf "%s='\''%s'\''\n" "$k" "$v" >>"$t"; chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"'
 
+# --- Slack (workspace zj0) ----------------------------------------------------
+# Two tokens of one private app: the user token manages public channels and is
+# used only here; the bot token can only post, and is the one the servers get.
+SLACK_API="https://slack.com/api"
+SLACK_USER_ITEM="Slack user token"
+SLACK_BOT_ITEM="Slack bot token"
+NAS_SSH="zandrews@nas"
+
+slack_token() { # slack_token <item> <prefix>
+  local tok
+  tok=$(item_secret "$(item_json "$1")")
+  [[ "$tok" =~ ^$2-[A-Za-z0-9-]+$ ]] || die "'$1' does not hold a token starting with $2-"
+  printf '%s' "$tok"
+}
+
+# slack_call <token> <method> [JSON body]: prints the response, redacted. Slack
+# answers HTTP 200 for errors too, so "ok" decides.
+slack_call() {
+  local out args=()
+  printf 'header = "Authorization: Bearer %s"\n' "$1" >"$TMP/header"
+  if [ $# -ge 3 ]; then
+    printf '%s' "$3" >"$TMP/body"
+    args=(-H 'Content-Type: application/json; charset=utf-8' --data-binary "@$TMP/body")
+  fi
+  out=$(curl -q --noproxy '*' -sS --max-time 30 -K "$TMP/header" ${args[@]+"${args[@]}"} "$SLACK_API/$2" | redact "$1") ||
+    die "could not reach Slack"
+  printf '%s' "$out" | jq -e '.ok == true' >/dev/null 2>&1 ||
+    die "Slack refused ${2%%\?*}: $(printf '%s' "$out" | jq -r '.error // "unknown error"' 2>/dev/null)"
+  printf '%s\n' "$out"
+}
+
+SLACK_LIST='conversations.list?types=public_channel&exclude_archived=true&limit=1000'
+slack_id() { # slack_id <token> <name> -> channel ID
+  local out id
+  out=$(slack_call "$1" "$SLACK_LIST") || exit 1
+  id=$(printf '%s' "$out" | jq -r --arg n "$2" '.channels[] | select(.name == $n) | .id')
+  [ -n "$id" ] || die "no active public channel named '$2'"
+  printf '%s' "$id"
+}
+
+slack_name() { [[ "$1" =~ ^[a-z0-9_-]{1,80}$ ]] || die "invalid channel name: $1 (lowercase letters, digits, - and _, without #)"; }
+
+slack() {
+  local cmd="${1:-}" tok id text
+  case "$cmd:$#" in
+    channels:1) ;;
+    create:2) slack_name "$2" ;;
+    rename:3) slack_name "$2"; slack_name "$3" ;;
+    archive:2) die "archiving hides the channel; add --yes to do it" ;;
+    archive:3) slack_name "$2"; [ "$3" = --yes ] || usage ;;
+    post:2 | post:3) slack_name "$2" ;;
+    *) usage ;;
+  esac
+  tmpdir
+  if [ "$cmd" = post ]; then
+    text=$(cat -- "${3:--}")
+    [ -n "$text" ] || die "empty message"
+    session
+    tok=$(slack_token "$SLACK_BOT_ITEM" xoxb)
+    slack_call "$tok" chat.postMessage "$(jq -n --arg c "#$2" --arg t "$text" '{channel: $c, text: $t}')" >/dev/null
+    echo "posted to #$2"
+    return
+  fi
+  session
+  tok=$(slack_token "$SLACK_USER_ITEM" xoxp)
+  case "$cmd" in
+    channels) slack_call "$tok" "$SLACK_LIST" | jq -r '.channels[] | "#\(.name)  \(.id)"' ;;
+    create)
+      slack_call "$tok" conversations.create "$(jq -n --arg n "$2" '{name: $n}')" | jq -r '"created #\(.channel.name)  \(.channel.id)"' ;;
+    rename)
+      id=$(slack_id "$tok" "$2")
+      slack_call "$tok" conversations.rename "$(jq -n --arg c "$id" --arg n "$3" '{channel: $c, name: $n}')" >/dev/null
+      echo "renamed #$2 to #$3" ;;
+    archive)
+      id=$(slack_id "$tok" "$2")
+      slack_call "$tok" conversations.archive "$(jq -n --arg c "$id" '{channel: $c}')" >/dev/null
+      echo "archived #$2 ($id)" ;;
+  esac
+}
+
+slack_env() {
+  local tok
+  session
+  tok=$(slack_token "$SLACK_BOT_ITEM" xoxb)
+  printf '%s' "$tok" | env_put "$SLACK_BOT_ITEM" "$MONITORING_SSH" "$MONITORING_ENV" SLACK_BOT_TOKEN
+  echo "SLACK_BOT_TOKEN saved in $MONITORING_ENV on the monitoring VM"
+}
+
+# Only root can read it there. It travels over stdin, so sudo doesn't log it.
+slack_nas() {
+  local tok
+  session
+  tok=$(slack_token "$SLACK_BOT_ITEM" xoxb)
+  printf '%s\n' "$tok" | ssh -o BatchMode=yes "$NAS_SSH" 'sudo -n sh -c '\''
+    set -eu
+    umask 077
+    d=/usr/local/etc/server-check
+    IFS= read -r v
+    [ -n "$v" ]
+    mkdir -p "$d"
+    printf "%s\n" "$v" >"$d/slack-token.new"
+    mv "$d/slack-token.new" "$d/slack-token"'\''' || die "not saved on the NAS; run this again"
+  echo "Slack bot token saved on the NAS"
+}
+
 # --- Router (CenturyLink C4000 series at 192.168.1.1) -------------------------
 # Only three things are allowed: read devices and DHCP settings, add a
 # reservation, and set the DNS servers DHCP hands out. The web app's own API (/cgi/cgi_get, cgi_set, cgi_action) is
@@ -552,6 +665,9 @@ case "${1:-}" in
   router-devices) [ $# -eq 1 ] || usage; router_devices ;;
   router-reserve) [ $# -eq 3 ] || usage; router_reserve "$2" "$3" ;;
   router-dns) [ $# -le 2 ] || usage; router_dns "${2:-}" ;;
+  slack) shift; slack "$@" ;;
+  slack-env) [ $# -eq 1 ] || usage; slack_env ;;
+  slack-nas) [ $# -eq 1 ] || usage; slack_nas ;;
   new) [ $# -ge 2 ] && [ $# -le 3 ] || usage; shift; new_item "$@" ;;
   put) [ $# -eq 2 ] || usage; session; save_item "$2" replace ;;
   *) usage ;;

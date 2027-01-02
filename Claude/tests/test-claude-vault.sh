@@ -92,6 +92,14 @@ if [ -n "$url" ]; then
   [ -n "$w" ] && printf '%s' "$code"
   exit 0
 fi
+# Fake Slack: answers 200 with "ok", and echoes the token like a hostile server.
+for a in "$@"; do case "$a" in https://slack.com/api/*)
+  echo "${a#https://slack.com/api/}" >>"$FAKE/slack-log"
+  tok=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p' "$FAKE/curl-config"); echo "$tok" >"$FAKE/slack-tok"
+  if [ -f "$FAKE/slack-fail" ]; then echo "{\"ok\":false,\"error\":\"not_authorized\",\"echo\":\"$tok\"}"; exit 0; fi
+  echo "{\"ok\":true,\"echo\":\"$tok\",\"channel\":{\"id\":\"C9\",\"name\":\"health\"},\"channels\":[{\"id\":\"C1\",\"name\":\"unraid\"},{\"id\":\"C2\",\"name\":\"ombi\"}]}"
+  exit 0 ;;
+esac; done
 # A hostile response that echoes everything back, to test redaction.
 echo "config: $(cat "$FAKE/curl-config")"
 [ -f "$FAKE/curl-body" ] && echo "body: $(cat "$FAKE/curl-body")"
@@ -261,6 +269,41 @@ check "influx-env succeeds" '[ $rc -eq 0 ] && [ "$(grep -c saved <<<"$out")" = 4
 check "influx-env prints no value" 'no_secret "$out" && ! grep -q "influx-SECRET" <<<"$out"'
 check "influx-env: values not on the ssh command line" '! grep -q "SECRET" "$FAKE/ssh-args"'
 check "influx-env writes the four keys, keeps the rest" '[ "$(cat "$FAKE/env")" = "$(printf "A=1\nINFLUXDB_ADMIN_PASSWORD='"'"'influx-SECRET-admin'"'"'\nINFLUXDB_GARMIN_PASSWORD='"'"'influx-SECRET-garmin'"'"'\nINFLUXDB_GRAFANA_PASSWORD='"'"'influx-SECRET-grafana'"'"'\nINFLUXDB_HA_PASSWORD='"'"'influx-SECRET-homeassistant'"'"'")" ]'
+
+# --- slack ---
+BOT="xoxb-1-SECRET"; USR="xoxp-1-SECRET"
+out=$(bash "$VAULT" slack channels 2>&1); rc=$?
+check "slack needs the item" '[ $rc -ne 0 ] && grep -q "no single item" <<<"$out" && [ ! -f "$FAKE/slack-log" ]'
+jq -c --arg b "$BOT" --arg u "$USR" '. + [{"id":"s1","name":"Slack bot token","login":{"password":$b}},{"id":"s2","name":"Slack user token","login":{"password":$u}}]' "$FAKE/items.json" >"$FAKE/i" && mv "$FAKE/i" "$FAKE/items.json"
+rm -f "$FAKE/curl-args-all"
+out=$(bash "$VAULT" slack channels 2>&1); rc=$?
+check "slack channels lists" '[ $rc -eq 0 ] && grep -qx "#unraid  C1" <<<"$out" && no_secret "$out" && [ "$(cat "$FAKE/slack-tok")" = "$USR" ]'
+out=$(bash "$VAULT" slack create health 2>&1); rc=$?
+check "slack create" '[ $rc -eq 0 ] && jq -e ".name == \"health\"" "$FAKE/curl-body" >/dev/null && no_secret "$out"'
+out=$(bash "$VAULT" slack rename unraid home-alerts 2>&1); rc=$?
+check "slack rename uses the channel ID" '[ $rc -eq 0 ] && jq -e ". == {channel: \"C1\", name: \"home-alerts\"}" "$FAKE/curl-body" >/dev/null'
+rm -f "$FAKE/slack-log"
+out=$(bash "$VAULT" slack archive ombi 2>&1); rc=$?
+check "slack archive needs --yes" '[ $rc -ne 0 ] && grep -q -- "--yes" <<<"$out" && [ ! -f "$FAKE/slack-log" ]'
+out=$(bash "$VAULT" slack archive ombi --yes 2>&1); rc=$?
+check "slack archive" '[ $rc -eq 0 ] && jq -e ". == {channel: \"C2\"}" "$FAKE/curl-body" >/dev/null && grep -qx conversations.archive "$FAKE/slack-log"'
+rm -f "$FAKE/slack-log"
+out=$(bash "$VAULT" slack archive missing --yes 2>&1); rc=$?
+check "slack archive of an unknown channel stops" '[ $rc -ne 0 ] && ! grep -q archive\$ "$FAKE/slack-log"'
+out=$(printf 'hi "there"\nline 2' | bash "$VAULT" slack post health 2>&1); rc=$?
+check "slack post uses the bot token" '[ $rc -eq 0 ] && [ "$(cat "$FAKE/slack-tok")" = "$BOT" ] && jq -e ". == {channel: \"#health\", text: \"hi \\\"there\\\"\nline 2\"}" "$FAKE/curl-body" >/dev/null'
+check "slack tokens not on a curl command line" '[ -s "$FAKE/curl-args-all" ] && ! grep -q "SECRET" "$FAKE/curl-args-all"'
+touch "$FAKE/slack-fail"
+out=$(bash "$VAULT" slack create x 2>&1); rc=$?
+check "slack error is reported" '[ $rc -ne 0 ] && grep -q "not_authorized" <<<"$out" && no_secret "$out"'
+rm -f "$FAKE/slack-fail"
+for bad in "#health" "A" "a b" "x&y=1"; do
+  out=$(bash "$VAULT" slack create "$bad" 2>&1); rc=$?
+  check "slack rejects name: $bad" '[ $rc -ne 0 ] && grep -q "invalid channel name" <<<"$out"'
+done
+printf 'A=1\n' >"$FAKE/env"
+out=$(bash "$VAULT" slack-env 2>&1); rc=$?
+check "slack-env writes only the bot token" '[ $rc -eq 0 ] && [ "$(cat "$FAKE/env")" = "$(printf "A=1\nSLACK_BOT_TOKEN='"'"'%s'"'"'" "$BOT")" ] && no_secret "$out" && ! grep -q SECRET "$FAKE/ssh-args"'
 
 # --- router ---
 export ROUTER_PW="$RPASS"
